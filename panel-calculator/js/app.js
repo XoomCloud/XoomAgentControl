@@ -483,7 +483,11 @@ async function readPdf(file) {
     const tc = await page.getTextContent();
     const items = tc.items
       .filter((it) => "str" in it)
-      .map((it) => ({ str: it.str, x: it.transform[4], y: it.transform[5] }));
+      .map((it) => {
+        const [a, b, c, d, e, f] = it.transform;
+        // angle: 0 = normal text, ±90 = vertical dimension text; size = text height
+        return { str: it.str, x: e, y: f, angle: Math.round((Math.atan2(b, a) * 180) / Math.PI), size: Math.hypot(c, d) };
+      });
     pages.push({ page: i, items });
   }
   const textItems = pages.reduce((n, pg) => n + pg.items.length, 0);
@@ -539,7 +543,12 @@ async function openFiles(fileList) {
           (merged.updated ? ` (${merged.added} added, ${merged.updated} already in the table - updated)` : "") +
           `${missing ? `, ${missing} without full sizes` : ""}. `
         : "") +
-      (scanned.length ? `${scanned.length} look scanned (no text) - use the AI read or measure manually. ` : "") +
+      (scanned.length
+        ? `${scanned.length} drawing${scanned.length > 1 ? "s have" : " has"} no readable text (scanned, or the CAD program saved the lettering as lines) - use the AI read or measure manually: ${scanned
+            .slice(0, 5)
+            .map((f) => f.name)
+            .join(", ")}${scanned.length > 5 ? "…" : ""}. `
+        : "") +
       (readable.length && !found.length ? "No panel marks found in the text - try the AI read. " : "") +
       (failed.length ? `Couldn't open: ${failed.join(", ")}.` : ""),
     failed.length ? "error" : "",

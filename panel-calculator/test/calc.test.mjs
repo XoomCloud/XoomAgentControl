@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { quote, measurePanel, parseOpenings, formatOpenings, buildJoints } from "../js/calc.js";
-import { extractPanels, dimsFromText } from "../js/parser.js";
+import { extractPanels, dimsFromText, extractSheetPanel, markFromFileName } from "../js/parser.js";
 
 const close = (a, b, eps = 1e-6) => assert.ok(Math.abs(a - b) < eps, `${a} ≈ ${b}`);
 
@@ -184,4 +184,55 @@ test("optional top/bottom edges add each panel's length on top of the joints", (
   close(both.lines.reduce((n, l) => n + l.linearM, 0), both.totalLinearM);
   // old saved settings from the per-edge version don't switch these on
   close(quote(panels, { ...base, edgeTop: true, edgeBottom: true }).totalLinearM, 8);
+});
+
+// Positioned item with text direction (0 = horizontal, 90 = vertical) and size.
+const it2 = (str, x, y, angle = 0, size = 8) => ({ str, x, y, angle, size });
+
+test("markFromFileName", () => {
+  assert.equal(markFromFileName("TP101 - CONCRETE PANEL - Rev 0.PDF"), "TP101");
+  assert.equal(markFromFileName("491ee9ac-P17_Rev_0.pdf"), "P17");
+  assert.equal(markFromFileName("Panel 12A.pdf"), "P12A");
+  assert.equal(markFromFileName("site plan.pdf"), null);
+});
+
+test("single-panel sheet: info box + dimension strings, size checked against nett area", () => {
+  const items = [
+    it2("TP101", 380, 600),
+    it2("+45550", 600, 640), it2("+38220", 700, 140),
+    it2("300", 440, 110), it2("2193", 550, 110), it2("2193", 700, 110), it2("2193", 870, 110), it2("300", 990, 110),
+    it2("7180", 720, 90),
+    it2("7330", 260, 400, 90), it2("3064", 350, 300, 90), it2("160", 335, 420, 90),
+    it2("10261", 590, 480, 45), it2("2260", 500, 450), it2("160", 610, 450),
+    it2("PANEL INFO.", 1580, 780, 0, 12),
+    it2("PANEL", 1520, 560, 0, 6), it2("THICKNESS:", 1520, 552, 0, 6), it2("150 mm", 1600, 554, 0, 10),
+    it2("NETT AREA", 1520, 530, 0, 6), it2("SQUARE METRES:", 1520, 522, 0, 6), it2("52.61", 1600, 524, 0, 10),
+    it2("VOLUME", 1520, 500, 0, 6), it2("CUBIC METRES:", 1520, 492, 0, 6), it2("7.89", 1600, 494, 0, 10),
+    it2("CONC. WEIGHT", 1520, 470, 0, 6), it2("MASS TONNES:", 1520, 462, 0, 6), it2("18937.37", 1600, 464, 0, 10),
+    it2("REFER TO MP2", 1300, 80),
+  ];
+  const p = extractSheetPanel(items, "TP101 - CONCRETE PANEL - Rev 0.PDF");
+  assert.equal(p.mark, "TP101");
+  assert.equal(p.area, 52.61);
+  assert.equal(p.thickness, 150);
+  assert.equal(p.width, 7180);
+  assert.equal(p.height, 7330);
+  assert.equal(p.checked, true);
+
+  // via extractPanels too
+  const { panels } = extractPanels([{ page: 1, file: "TP101 - CONCRETE PANEL - Rev 0.PDF", items }]);
+  assert.deepEqual(panels.map((x) => [x.mark, x.width, x.height, x.area]), [["TP101", 7180, 7330, 52.61]]);
+});
+
+test("single-panel sheet: area found but no usable dimensions -> flagged low, area kept", () => {
+  const items = [it2("TP7", 100, 500), it2("NETT AREA", 900, 300, 0, 6), it2("SQUARE METRES:", 900, 292, 0, 6), it2("12.40", 980, 294, 0, 10)];
+  const p = extractSheetPanel(items, "TP7.pdf");
+  assert.equal(p.area, 12.4);
+  assert.equal(p.width, null);
+  assert.equal(p.confidence, "low");
+});
+
+test("single-panel reader ignores layout sheets that name many panels", () => {
+  const items = [it2("AREA", 10, 10), it2("12.5", 40, 10), ...["P1", "P2", "P3", "P4", "P5"].map((m, i) => it2(m, 100 * i, 300))];
+  assert.equal(extractSheetPanel(items, "layout.pdf"), null);
 });

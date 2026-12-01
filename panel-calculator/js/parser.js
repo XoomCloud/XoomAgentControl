@@ -156,6 +156,136 @@ export function extractTitleBlock(lines) {
   };
 }
 
+// ---------------------------------------------------------------- single-panel sheets
+// Panel shop drawings without LENGTH/HEIGHT fields, e.g.:
+//   mark "TP101" by the outline, a "PANEL INFO." box with "PANEL THICKNESS 150 mm" and
+//   "NETT AREA SQUARE METRES 52.61", and the size only in dimension strings
+//   (bottom 7180, vertical 7330, levels +45550 / +38220).
+
+const MARK_TOKEN = /(?<![A-Za-z0-9])((?:TP|WP|EP|IP|PNL|PANEL|P|W)[-_ ]?\d{1,4}[A-Z]?)(?![A-Za-z0-9])/i;
+const cleanMark = (m) => m.toUpperCase().replace(/^PANEL/, "P").replace(/^PNL/, "P").replace(/[-_ ]/g, "");
+
+/** Panel mark from a file name like "TP101 - CONCRETE PANEL - Rev 0.PDF" or "P17_Rev_0.pdf". */
+export function markFromFileName(name) {
+  if (!name) return null;
+  const m = String(name).replace(/\.pdf$/i, "").match(MARK_TOKEN);
+  return m ? cleanMark(m[1]) : null;
+}
+
+const numIn = (str) => {
+  const m = String(str).replace(/,(?=\d{3}\b)/g, "").match(/[-+]?\d+(?:\.\d+)?/);
+  return m ? Number(m[0]) : null;
+};
+
+/** The number written next to a label: same item, or the nearest number to its right / just below. */
+function valueNear(items, labelRe, { decimals = "any", min = -Infinity, max = Infinity } = {}) {
+  const labels = items.filter((it) => labelRe.test(it.str));
+  let best = null;
+  for (const L of labels) {
+    // "NETT AREA 52.61" in one item
+    const after = L.str.replace(labelRe, " ");
+    const inline = numIn(after);
+    if (inline !== null && inline >= min && inline <= max) return inline;
+    const h = L.size || 8;
+    for (const it of items) {
+      if (it === L || !/^\s*[-+]?\d[\d,]*(?:\.\d+)?\s*(?:mm|m2|m²|m|t|mpa)?\s*$/i.test(it.str)) continue;
+      const v = numIn(it.str);
+      if (v === null || v < min || v > max) continue;
+      if (decimals === "required" && !/\.\d/.test(it.str)) continue;
+      const dx = it.x - L.x;
+      const dy = L.y - it.y; // positive = below the label
+      if (dx < -h || dx > 40 * h) continue; // to the right (or roughly under) the label
+      if (dy < -1.6 * h || dy > 2.6 * h) continue; // same line, or the line below for two-line labels
+      const dist = Math.hypot(dx / 4, dy * 2); // prefer same line, then nearest
+      if (!best || dist < best.dist) best = { v, dist };
+    }
+  }
+  return best ? best.v : null;
+}
+
+/**
+ * Read a single-panel sheet from positioned text. Returns null unless the sheet
+ * has a panel mark and at least an area or a usable width and height.
+ */
+export function extractSheetPanel(items, fileName = null) {
+  const texts = items.map((it) => it.str);
+  const has = (re) => texts.some((t) => re.test(t));
+  // Only for sheets that look like a single-panel drawing.
+  if (!has(/\b(AREA|THICKNESS|PANEL\s*INFO|SQUARE\s*METRES?)\b/i)) return null;
+
+  // Mark: prefer one that is both on the sheet and in the file name.
+  const fileMark = markFromFileName(fileName);
+  const textMarks = texts.map((t) => t.match(MARK_TOKEN)).filter(Boolean).map((m) => cleanMark(m[1]));
+  // A layout or schedule sheet names many panels - leave those to the other readers.
+  if (new Set(textMarks).size > 3) return null;
+  const mark = (fileMark && textMarks.includes(fileMark) && fileMark) || textMarks[0] || fileMark;
+  if (!mark) return null;
+
+  const area = valueNear(items, /\b(?:NETT|NET|GROSS)?\s*AREA\b|SQUARE\s*METRES?|\bm²|\bM2\b/i, { decimals: "required", min: 0.2, max: 400 });
+  const thickness = valueNear(items, /THICKNESS|\bTHK\b/i, { min: 80, max: 500 });
+
+  // Dimension strings: whole numbers on their own, split by text direction.
+  const dims = { h: [], v: [], any: [] };
+  const levels = [];
+  for (const it of items) {
+    const t = it.str.trim();
+    if (/^\+\s?\d{3,6}(?:\.\d+)?$/.test(t)) {
+      levels.push(Number(t.replace(/[+\s]/g, "")));
+      continue;
+    }
+    if (!/^\d{1,2},?\d{3}$|^\d{3,5}$/.test(t)) continue;
+    const v = Number(t.replace(/,/g, ""));
+    if (v < 300 || v > 30000) continue;
+    const a = Math.abs(((it.angle || 0) % 180 + 180) % 180); // 0 = horizontal, 90 = vertical
+    if (a <= 10 || a >= 170) dims.h.push(v);
+    else if (Math.abs(a - 90) <= 10) dims.v.push(v);
+    dims.any.push(v);
+  }
+  if (levels.length >= 2) {
+    const diff = Math.round(Math.max(...levels) - Math.min(...levels));
+    if (diff >= 300 && diff <= 30000) dims.v.push(diff);
+  }
+  const top = (arr) => [...new Set(arr)].sort((a, b) => b - a).slice(0, 8);
+  const W = top(dims.h.length ? dims.h : dims.any);
+  const H = top(dims.v.length ? dims.v : dims.any);
+
+  let width = null;
+  let height = null;
+  let checked = false;
+  if (area) {
+    // The panel's W x H must cover its nett area (openings make the nett area smaller).
+    let best = null;
+    for (const w of W) {
+      for (const h of H) {
+        const gross = (w * h) / 1e6;
+        if (gross < area * 0.98 || gross > area * 1.6) continue;
+        if (!best || gross < best.gross) best = { w, h, gross };
+      }
+    }
+    if (best) {
+      width = best.w;
+      height = best.h;
+      checked = true;
+    }
+  }
+  if (!width && dims.h.length && dims.v.length) {
+    width = W[0];
+    height = H[0];
+  }
+  if (!area && !(width && height)) return null;
+  return {
+    mark,
+    qty: 1,
+    width,
+    height,
+    thickness: thickness ? Math.round(thickness) : null,
+    area: area || null,
+    openings: [],
+    confidence: width && height ? (checked || !area ? "" : "low") : "low",
+    checked,
+  };
+}
+
 /** Extract candidate panels from the pages' text. */
 export function extractPanels(pages) {
   const byMark = new Map();
@@ -175,6 +305,21 @@ export function extractPanels(pages) {
         page: pg.page,
         file: pg.file || null,
         source: `${pg.file ? pg.file + " · " : ""}title block${tb.area ? ` · ${tb.area} m²` : ""}`,
+        titleBlock: true,
+      };
+      if (!byMark.has(key) || !byMark.get(key).titleBlock) byMark.set(key, candidate);
+      continue;
+    }
+
+    const sheet = extractSheetPanel(pg.items, pg.file);
+    if (sheet) {
+      const key = sheet.mark;
+      const what = [sheet.area && `${sheet.area} m²`, sheet.checked && "size matches area", !sheet.width && "size not found - enter it"].filter(Boolean).join(" · ");
+      const candidate = {
+        ...sheet,
+        page: pg.page,
+        file: pg.file || null,
+        source: `${pg.file ? pg.file + " · " : ""}panel sheet${what ? " · " + what : ""}`,
         titleBlock: true,
       };
       if (!byMark.has(key) || !byMark.get(key).titleBlock) byMark.set(key, candidate);
