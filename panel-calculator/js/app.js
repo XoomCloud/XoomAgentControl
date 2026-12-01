@@ -96,6 +96,8 @@ const checkSettings = {
   "charge-linear": "chargeLinear",
   "charge-area": "chargeArea",
   "closed-loop": "closedLoop",
+  "charge-top": "chargeTop",
+  "charge-bottom": "chargeBottom",
   "deduct-openings": "deductOpenings",
   "use-drawing-area": "useDrawingArea",
   gst: "gst",
@@ -385,11 +387,16 @@ function updateCalcs() {
 
   $("panel-count-badge").textContent = q.panelCount;
   $("s-panels").textContent = q.panelCount;
-  $("s-linear").textContent = `${q.jointCount} · ${num(q.totalLinearM, 1)} lm`;
+  $("s-linear").textContent = `${num(q.totalLinearM, 1)} lm`;
+  $("s-linear-label").textContent = s.chargeTop || s.chargeBottom ? "Linear metres" : `${q.jointCount} joint${q.jointCount === 1 ? "" : "s"}`;
   $("s-area").textContent = `${num(q.totalAreaM2, 1)} m²`;
   $("t-linear-row").hidden = !s.chargeLinear;
   $("t-area-row").hidden = !s.chargeArea;
-  $("t-linear-label").textContent = `Joint patching - ${q.jointCount} joint${q.jointCount === 1 ? "" : "s"}, ${num(q.totalLinearM, 1)} lm @ ${money.format(s.linearRate || 0)}`;
+  const extraEdges = [s.chargeTop && "tops", s.chargeBottom && "bottoms"].filter(Boolean).join(" & ");
+  $("t-linear-label").textContent =
+    `Joint patching - ${q.jointCount} joint${q.jointCount === 1 ? "" : "s"} (${num(q.jointLm, 1)} lm)` +
+    (extraEdges ? ` + panel ${extraEdges} (${num(q.topBottomLm, 1)} lm)` : "") +
+    ` = ${num(q.totalLinearM, 1)} lm @ ${money.format(s.linearRate || 0)}`;
   $("t-area-label").textContent = `Surface patching - ${num(q.totalAreaM2, 1)} m² @ ${money.format(s.areaRate || 0)}`;
   $("t-linear").textContent = money.format(q.linearCost);
   $("t-area").textContent = money.format(q.areaCost);
@@ -933,13 +940,15 @@ $("btn-csv").addEventListener("click", () => {
     ["Quote", state.job.quote],
     ["Date", state.job.date],
     [],
-    ["Mark", "Qty", "Width mm", "Height mm", "Thickness mm", "Drawing m2", "Openings", "Joint lm (half share)", "Area m2", "Joint $", "Area $", "Total $"],
+    ["Mark", "Qty", "Width mm", "Height mm", "Thickness mm", "Drawing m2", "Openings", "Linear lm (half of joints + any top/bottom)", "Area m2", "Joint $", "Area $", "Total $"],
     ...q.lines.map((l) => [l.mark, l.qty, l.width, l.height, l.thickness, l.area, l.openings, round(l.linearM), round(l.areaM2), round(l.linearCost), round(l.areaCost), round(l.total)]),
     [],
     ["Panels", q.panelCount],
     ["Joints", ...q.joints.filter((j) => j.include && j.length > 0).map((j) => `${j.a}-${j.b} ${Math.round(j.length)}mm`)],
     ["Joint count", q.jointCount],
-    ["Total joint lm", round(q.totalLinearM)],
+    ["Total joint lm", round(q.jointLm)],
+    ...(s.chargeTop || s.chargeBottom ? [[`Panel ${[s.chargeTop && "tops", s.chargeBottom && "bottoms"].filter(Boolean).join(" & ")} lm`, round(q.topBottomLm)]] : []),
+    ["Total linear lm", round(q.totalLinearM)],
     ["Total area m2", round(q.totalAreaM2)],
     ["Linear rate $/lm", s.chargeLinear ? s.linearRate : "not charged"],
     ["Area rate $/m2", s.chargeArea ? s.areaRate : "not charged"],

@@ -35,7 +35,7 @@ joint**, **square metre of surface**, or **both**. You enter both rates.
 ## How it calculates
 
 **Linear metres = panel joints.** A joint is the vertical edge where two panels meet; it is
-counted **once**, not once per panel, and tops and bottoms are never charged.
+counted **once**, not once per panel. Tops and bottoms aren't charged unless you tick them (below).
 
 - Joints are worked out from the panel marks in order (P17 meets P18, P18 meets P19…), one per
   neighbouring pair. A panel with qty 3 is three panels side by side.
@@ -44,6 +44,8 @@ counted **once**, not once per panel, and tops and bottoms are never charged.
   end of a wall), add joints by hand, or tick *the last panel meets the first* for panels that go
   all the way round a building.
 - In the panel table each panel shows half of each joint it's part of, so the rows add up to the total.
+- Optional, off by default: **also charge top edges** and/or **bottom edges**. These add each
+  panel's length (× qty) to the linear metres, for the odd job that needs it.
 
 **Square metres** = the **area stated on the drawing** (Dwg m²) when there is one, otherwise
 (W × H − openings if deducted) ÷ 1,000,000; then × faces × qty. The drawing's figure already

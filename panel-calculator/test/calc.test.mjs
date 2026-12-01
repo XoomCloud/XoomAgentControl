@@ -164,3 +164,24 @@ test("drawing area overrides W x H for m² pricing", () => {
   // switched off -> back to W x H
   close(measurePanel(p17, { useDrawingArea: false }).areaM2, 3.947 * 4.83);
 });
+
+test("optional top/bottom edges add each panel's length on top of the joints", () => {
+  const panels = [
+    { id: "a", mark: "P1", qty: 1, width: 5000, height: 4000 },
+    { id: "b", mark: "P2", qty: 2, width: 3000, height: 4000 },
+  ];
+  const base = { linearRate: 10, chargeArea: false, gst: false };
+  // joints: P1|P2#1, P2#1|P2#2 = 2 x 4 m
+  const off = quote(panels, base);
+  close(off.totalLinearM, 8);
+  close(off.topBottomLm, 0);
+  const top = quote(panels, { ...base, chargeTop: true });
+  close(top.topBottomLm, 5 + 3 * 2);
+  close(top.totalLinearM, 8 + 11);
+  close(top.linearCost, 190);
+  const both = quote(panels, { ...base, chargeTop: true, chargeBottom: true });
+  close(both.totalLinearM, 8 + 22);
+  close(both.lines.reduce((n, l) => n + l.linearM, 0), both.totalLinearM);
+  // old saved settings from the per-edge version don't switch these on
+  close(quote(panels, { ...base, edgeTop: true, edgeBottom: true }).totalLinearM, 8);
+});

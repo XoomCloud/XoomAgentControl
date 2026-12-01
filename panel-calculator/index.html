@@ -113,7 +113,12 @@
           <div class="money-input">
             <span>$</span><input id="linear-rate" type="number" min="0" step="0.01" inputmode="decimal" placeholder="0.00" aria-label="Linear rate per metre" /><span>/ lm</span>
           </div>
-          <p class="small muted rate-note">Only the vertical joints where two panels meet, each counted once - no tops or bottoms. Check the joints in step 5.</p>
+          <p class="small muted rate-note">Charged on the vertical joints where two panels meet, each counted once. Check the joints in step 5.</p>
+          <fieldset class="edges">
+            <legend class="small muted">If a job needs it, also charge</legend>
+            <label class="check small"><input id="charge-top" type="checkbox" /> Top edges</label>
+            <label class="check small"><input id="charge-bottom" type="checkbox" /> Bottom edges</label>
+          </fieldset>
         </div>
         <div class="rate-box" id="rate-area-box">
           <label class="check big"><input id="charge-area" type="checkbox" /> Charge per square metre of surface</label>
@@ -156,8 +161,8 @@
               <th>Mark</th><th class="num">Qty</th><th class="num" title="Horizontal length of the panel">Length</th><th class="num">Height</th><th class="num">Thk</th>
               <th class="num col-area" title="Face area stated on the drawing">Dwg m²</th>
               <th>Openings</th>
-              <th class="num col-linear" title="This panel's half share of the joints either side of it">Joint lm</th><th class="num col-area">Area m²</th>
-              <th class="num col-linear">Joint $</th><th class="num col-area">Area $</th><th class="num">Total</th><th class="no-print"></th>
+              <th class="num col-linear" title="This panel's half share of the joints either side of it, plus its top/bottom edges if those are charged">Linear lm</th><th class="num col-area">Area m²</th>
+              <th class="num col-linear">Linear $</th><th class="num col-area">Area $</th><th class="num">Total</th><th class="no-print"></th>
             </tr>
           </thead>
           <tbody id="panel-body"></tbody>
@@ -200,7 +205,7 @@
       <div class="summary">
         <div class="stats">
           <div class="stat"><span class="stat-label">Panels</span><span id="s-panels" class="stat-value">0</span></div>
-          <div class="stat"><span class="stat-label">Joints</span><span id="s-linear" class="stat-value">0 lm</span></div>
+          <div class="stat"><span id="s-linear-label" class="stat-label">Joints</span><span id="s-linear" class="stat-value">0 lm</span></div>
           <div class="stat"><span class="stat-label">Total surface</span><span id="s-area" class="stat-value">0 m²</span></div>
         </div>
         <table class="totals">

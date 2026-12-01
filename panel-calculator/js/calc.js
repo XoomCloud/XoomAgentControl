@@ -29,6 +29,8 @@ export const DEFAULT_SETTINGS = {
   linearRate: 0, // $ per linear metre of panel joint
   areaRate: 0, // $ per m² of surface
   closedLoop: false, // last panel also meets the first (panels go all the way round)
+  chargeTop: false, // optional: also charge each panel's top edge (its length)
+  chargeBottom: false, // optional: also charge each panel's bottom edge (its length)
   faces: 1, // 1 = one face patched, 2 = both faces
   deductOpenings: true,
   useDrawingArea: true, // prefer the m² stated on the drawing when present
@@ -152,10 +154,16 @@ export function quote(panels, settings, jointOpts = {}) {
   }
   const jointLm = included.reduce((n, j) => n + j.length, 0) / 1000;
 
+  const edgesPerPanel = (s.chargeTop ? 1 : 0) + (s.chargeBottom ? 1 : 0);
+  let topBottomLm = 0;
+
   const lines = panels.map((p) => {
     const qty = Math.max(0, Math.round(Number(p.qty) || 0));
     const m = measurePanel(p, s);
-    const linearM = (shareMm.get(p.id) || 0) / 1000;
+    const jointM = (shareMm.get(p.id) || 0) / 1000;
+    const topBottomM = (edgesPerPanel * (Number(p.width) || 0) * qty) / 1000;
+    topBottomLm += topBottomM;
+    const linearM = jointM + topBottomM;
     const areaM2 = m.areaM2 * qty;
     const linearCost = s.chargeLinear ? linearM * linearRate : 0;
     const areaCost = s.chargeArea ? areaM2 * areaRate : 0;
@@ -164,6 +172,8 @@ export function quote(panels, settings, jointOpts = {}) {
       qty,
       unitAreaM2: m.areaM2,
       areaFromDrawing: m.areaFromDrawing,
+      jointM,
+      topBottomM,
       linearM,
       areaM2,
       linearCost,
@@ -174,9 +184,9 @@ export function quote(panels, settings, jointOpts = {}) {
 
   const panelCount = lines.reduce((n, l) => n + l.qty, 0);
   // Joints to a panel that's no longer in the table still count in the total.
-  const totalLinearM = jointLm;
+  const totalLinearM = jointLm + topBottomLm;
   const totalAreaM2 = lines.reduce((n, l) => n + l.areaM2, 0);
-  const linearCost = s.chargeLinear ? jointLm * linearRate : 0;
+  const linearCost = s.chargeLinear ? totalLinearM * linearRate : 0;
   const areaCost = lines.reduce((n, l) => n + l.areaCost, 0);
   const work = linearCost + areaCost;
   const minimum = Number(s.minimumCharge) || 0;
@@ -188,6 +198,8 @@ export function quote(panels, settings, jointOpts = {}) {
     lines,
     joints,
     jointCount: included.length,
+    jointLm,
+    topBottomLm,
     panelCount,
     totalLinearM,
     totalAreaM2,
