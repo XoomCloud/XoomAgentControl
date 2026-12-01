@@ -11,6 +11,10 @@ joint**, **square metre of surface**, or **both**. You enter both rates.
 - **Three ways to get the panels:**
   1. **Quick read** (free, instant, runs on upload). Reads shop-drawing title blocks such as
      Tekla's (`TILT UP-P17`, `THICKNESS [mm]`, `LENGTH [mm]`, `HEIGHT [mm]`, `AREA [m²]`) exactly.
+     Single-panel sheets without length/height fields (e.g. a `PANEL INFO.` box with
+     `NETT AREA SQUARE METRES` and `PANEL THICKNESS`, mark `TP101`) are read too: the area and
+     thickness from the box, the width from the horizontal dimension strings and the height from
+     the vertical ones (or the top/bottom levels), keeping the pair whose W × H matches the nett area.
      For other drawings it reads the text in CAD-exported PDFs and finds panel marks
      (`P1`, `PNL-02`, `PANEL 3A`, `TP4`…) with their sizes, from schedule rows
      (`P1 6000 8400 200`) or labels (`6000 x 8400`, `6.4 x 9.25` m). It also picks up quantities
