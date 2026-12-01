@@ -23,7 +23,10 @@ const state = load() || {
 };
 state.settings = { ...DEFAULT_SETTINGS, ...state.settings };
 
-const doc = { file: null, bytes: null, pdf: null, pages: [], page: 1, zoom: 1, mmPerPt: null };
+// Uploaded drawings. A job is often one PDF per panel, so several files can be loaded.
+const doc = { files: [], current: 0, page: 1, zoom: 1, mmPerPt: null };
+const active = () => doc.files[doc.current] || null;
+const allPages = () => doc.files.flatMap((f) => f.pages.map((pg) => ({ ...pg, file: f.name })));
 
 function load() {
   try {
@@ -79,6 +82,7 @@ const checkSettings = {
   "edge-sides": "edgeSides",
   "edge-openings": "edgeOpenings",
   "deduct-openings": "deductOpenings",
+  "use-drawing-area": "useDrawingArea",
   gst: "gst",
 };
 const valueSettings = {
@@ -120,7 +124,7 @@ function onSettingsChanged() {
 
 // ---------------------------------------------------------------- panels table
 function blankPanel(extra = {}) {
-  return { id: uid(), mark: "", qty: 1, width: "", height: "", thickness: "", openings: "", source: "", page: null, confidence: "", ...extra };
+  return { id: uid(), mark: "", qty: 1, width: "", height: "", thickness: "", area: "", openings: "", source: "", page: null, file: null, confidence: "", ...extra };
 }
 
 function normalisePanel(p) {
@@ -130,9 +134,11 @@ function normalisePanel(p) {
     width: p.width ?? "",
     height: p.height ?? "",
     thickness: p.thickness ?? "",
+    area: p.area ?? "",
     openings: Array.isArray(p.openings) ? formatOpenings(p.openings) : p.openings || "",
     source: p.source || "",
     page: p.page ?? null,
+    file: p.file ?? null,
     confidence: p.confidence || "",
     rect: p.rect || null,
   });
@@ -153,6 +159,7 @@ function input(panel, field, cls, type = "text") {
   el.value = panel[field] ?? "";
   if (type === "number") {
     el.min = "0";
+    el.step = "any";
     el.inputMode = "decimal";
   }
   el.setAttribute("aria-label", field);
@@ -184,7 +191,7 @@ function renderTable() {
       const src = document.createElement("span");
       src.className = "src";
       src.title = p.source;
-      src.textContent = `${p.page ? `p${p.page}: ` : ""}${p.source}`;
+      src.textContent = p.source;
       markTd.append(src);
     }
     tr.append(
@@ -193,6 +200,7 @@ function renderTable() {
       cell(input(p, "width", "dim num", "number"), "num"),
       cell(input(p, "height", "dim num", "number"), "num"),
       cell(input(p, "thickness", "thk num", "number"), "num"),
+      cell(input(p, "area", "area num", "number"), "num col-area"),
       cell(input(p, "openings", "open")),
       cell("", "num calc col-linear c-lm"),
       cell("", "num calc col-area c-m2"),
@@ -227,7 +235,10 @@ function updateCalcs() {
     const tr = rows[i];
     if (!tr) return;
     tr.querySelector(".c-lm").textContent = num(l.linearM);
-    tr.querySelector(".c-m2").textContent = num(l.areaM2);
+    const m2 = tr.querySelector(".c-m2");
+    m2.textContent = num(l.areaM2);
+    m2.classList.toggle("dwg", !!l.areaFromDrawing);
+    m2.title = l.areaFromDrawing ? "Area taken from the drawing" : "Worked out from width × height";
     tr.querySelector(".c-lcost").textContent = money.format(l.linearCost);
     tr.querySelector(".c-acost").textContent = money.format(l.areaCost);
     tr.querySelector(".c-total").textContent = money.format(l.total);
@@ -308,63 +319,108 @@ dz.addEventListener("dragleave", () => dz.classList.remove("drag"));
 dz.addEventListener("drop", (e) => {
   e.preventDefault();
   dz.classList.remove("drag");
-  const f = e.dataTransfer.files?.[0];
-  if (f) openFile(f);
+  if (e.dataTransfer.files?.length) openFiles([...e.dataTransfer.files]);
 });
-fileInput.addEventListener("change", () => fileInput.files[0] && openFile(fileInput.files[0]));
+fileInput.addEventListener("change", () => {
+  if (fileInput.files.length) openFiles([...fileInput.files]);
+  fileInput.value = "";
+});
 
-async function openFile(file) {
-  if (!/pdf$/i.test(file.type) && !/\.pdf$/i.test(file.name)) {
-    setStatus("Please choose a PDF file.", "error");
-    return;
+async function readPdf(file) {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const pdf = await pdfjsLib.getDocument({ data: bytes.slice() }).promise;
+  const pages = [];
+  for (let i = 1; i <= pdf.numPages; i++) {
+    const page = await pdf.getPage(i);
+    const tc = await page.getTextContent();
+    const items = tc.items
+      .filter((it) => "str" in it)
+      .map((it) => ({ str: it.str, x: it.transform[4], y: it.transform[5] }));
+    pages.push({ page: i, items });
   }
-  setStatus(`Opening ${file.name}…`, "busy");
-  try {
-    doc.file = file;
-    doc.bytes = new Uint8Array(await file.arrayBuffer());
-    doc.pdf = await pdfjsLib.getDocument({ data: doc.bytes.slice() }).promise;
-    doc.pages = [];
-    let textItems = 0;
-    for (let i = 1; i <= doc.pdf.numPages; i++) {
-      setStatus(`Reading text on page ${i} of ${doc.pdf.numPages}…`, "busy");
-      const page = await doc.pdf.getPage(i);
-      const tc = await page.getTextContent();
-      const items = tc.items
-        .filter((it) => "str" in it)
-        .map((it) => ({ str: it.str, x: it.transform[4], y: it.transform[5] }));
-      textItems += items.length;
-      doc.pages.push({ page: i, items });
-    }
-    doc.page = 1;
-    doc.textItems = textItems;
-    const mb = (file.size / 1024 / 1024).toFixed(1);
-    const scanned = textItems < doc.pdf.numPages * 5;
-    setStatus(
-      `${file.name} - ${doc.pdf.numPages} page${doc.pdf.numPages > 1 ? "s" : ""}, ${mb} MB.` +
-        (scanned ? " This looks like a scanned drawing (little or no text) - use the AI read or measure manually." : " Choose how to find the panels below."),
-    );
-    $("detect-actions").hidden = false;
-    $("ai-notes").hidden = true;
-    if (!scanned) runQuickRead(true);
-  } catch (err) {
-    console.error(err);
-    setStatus(`Couldn't open that PDF: ${err.message || err}`, "error");
-  }
+  const textItems = pages.reduce((n, pg) => n + pg.items.length, 0);
+  return { name: file.name, size: file.size, bytes, pdf, pages, scanned: textItems < pdf.numPages * 5 };
 }
 
-function runQuickRead(auto = false) {
-  if (!doc.pages.length) return;
-  const { panels } = extractPanels(doc.pages);
-  if (!panels.length) {
-    if (!auto) toast("No panel marks found in the text. Try the AI read or measure manually.", 4000);
-    else setStatus(`${$("file-status").textContent} Quick read found no panel marks - try the AI read.`);
-    return;
+/** Load one or more drawing PDFs (a job is often one PDF per panel). */
+async function openFiles(fileList) {
+  const pdfs = fileList.filter((f) => /pdf$/i.test(f.type) || /\.pdf$/i.test(f.name));
+  if (!pdfs.length) return setStatus("Please choose PDF files.", "error");
+  const added = [];
+  const failed = [];
+  for (const [i, file] of pdfs.entries()) {
+    if (doc.files.some((f) => f.name === file.name && f.size === file.size)) continue;
+    setStatus(`Reading ${file.name} (${i + 1} of ${pdfs.length})…`, "busy");
+    try {
+      const f = await readPdf(file);
+      doc.files.push(f);
+      added.push(f);
+    } catch (err) {
+      console.error(err);
+      failed.push(file.name);
+    }
   }
+  $("detect-actions").hidden = !doc.files.length;
+  $("ai-notes").hidden = true;
+  updateFileSelect();
+  if (!added.length) {
+    return setStatus(failed.length ? `Couldn't open: ${failed.join(", ")}` : "Those drawings are already loaded.", failed.length ? "error" : "");
+  }
+
+  // Quick read the new files straight away; scanned sheets need the AI read.
+  const readable = added.filter((f) => !f.scanned);
+  const scanned = added.filter((f) => f.scanned);
+  let found = [];
+  if (readable.length) {
+    found = extractPanels(readable.flatMap((f) => f.pages.map((pg) => ({ ...pg, file: f.name })))).panels;
+    mergePanels(found);
+  }
+  const pageCount = added.reduce((n, f) => n + f.pdf.numPages, 0);
+  const missing = found.filter((p) => !p.width || !p.height).length;
+  setStatus(
+    `Loaded ${added.length} drawing${added.length > 1 ? "s" : ""} (${pageCount} page${pageCount > 1 ? "s" : ""}); ${doc.files.length} in this job. ` +
+      (found.length ? `Quick read found ${found.length} panel${found.length > 1 ? "s" : ""}${missing ? `, ${missing} without full sizes` : ""}. ` : "") +
+      (scanned.length ? `${scanned.length} look scanned (no text) - use the AI read or measure manually. ` : "") +
+      (readable.length && !found.length ? "No panel marks found in the text - try the AI read. " : "") +
+      (failed.length ? `Couldn't open: ${failed.join(", ")}.` : ""),
+    failed.length ? "error" : "",
+  );
+}
+
+/** Add newly read panels, skipping marks already in the table. */
+function mergePanels(found) {
+  if (!found.length) return;
+  const have = new Set(state.panels.map((p) => String(p.mark).toUpperCase()));
+  const fresh = found.filter((p) => !have.has(String(p.mark).toUpperCase())).map(normalisePanel);
+  const skipped = found.length - fresh.length;
+  state.panels = [...state.panels, ...fresh].sort((a, b) => String(a.mark).localeCompare(String(b.mark), "en", { numeric: true }));
+  renderTable();
+  save();
+  if (skipped) toast(`${skipped} panel${skipped > 1 ? "s were" : " was"} already in the table and skipped.`, 4000);
+}
+
+function runQuickRead() {
+  if (!doc.files.length) return toast("Upload drawings first.");
+  const { panels } = extractPanels(allPages());
+  if (!panels.length) return toast("No panel marks found in the text. Try the AI read or measure manually.", 4000);
   const withDims = panels.filter((p) => p.width && p.height).length;
-  toast(`Quick read: ${panels.length} panel marks, ${withDims} with sizes. Check them in the table.`, 4500);
+  toast(`Quick read: ${panels.length} panels, ${withDims} with sizes. Check them in the table.`, 4500);
   addPanels(panels, "quick read");
 }
-$("btn-quick").addEventListener("click", () => runQuickRead(false));
+$("btn-quick").addEventListener("click", () => runQuickRead());
+
+function updateFileSelect() {
+  const sel = $("file-select");
+  sel.innerHTML = "";
+  doc.files.forEach((f, i) => {
+    const o = document.createElement("option");
+    o.value = String(i);
+    o.textContent = f.name;
+    sel.append(o);
+  });
+  sel.value = String(doc.current);
+  sel.hidden = doc.files.length < 2;
+}
 
 // ---------------------------------------------------------------- AI read
 const keyInput = $("api-key");
@@ -398,15 +454,34 @@ function bytesToBase64(bytes) {
   });
 }
 
+/** Split the loaded drawings into request-sized batches. */
+function aiBatches(files) {
+  const batches = [];
+  let cur = [];
+  let bytes = 0;
+  for (const f of files) {
+    if (cur.length && (cur.length >= 20 || bytes + f.bytes.byteLength > MAX_AI_BYTES)) {
+      batches.push(cur);
+      cur = [];
+      bytes = 0;
+    }
+    cur.push(f);
+    bytes += f.bytes.byteLength;
+  }
+  if (cur.length) batches.push(cur);
+  return batches;
+}
+
 $("btn-ai").addEventListener("click", async () => {
-  if (!doc.bytes) return toast("Upload a PDF first.");
+  if (!doc.files.length) return toast("Upload a PDF first.");
   const apiKey = keyInput.value.trim();
   if (!apiKey) {
     keyInput.focus();
     return toast("Enter your Anthropic API key to use the AI read.");
   }
-  if (doc.bytes.byteLength > MAX_AI_BYTES) {
-    return setStatus("This PDF is over 30 MB - the AI reader can't take it in one go. Split the set or upload only the panel sheets.", "error");
+  const tooBig = doc.files.find((f) => f.bytes.byteLength > MAX_AI_BYTES);
+  if (tooBig) {
+    return setStatus(`${tooBig.name} is over 30 MB - the AI reader can't take it in one go. Split it or upload only the panel sheets.`, "error");
   }
   persistKey();
   const btn = $("btn-ai");
@@ -415,19 +490,24 @@ $("btn-ai").addEventListener("click", async () => {
   try {
     const ai = await import("./ai.js");
     try {
-      const pdfBase64 = await bytesToBase64(doc.bytes);
-      const { panels, notes } = await ai.readDrawingWithClaude({
-        apiKey,
-        pdfBase64,
-        onProgress: (m) => setStatus(m, "busy"),
-      });
+      const batches = aiBatches(doc.files);
+      const panels = [];
+      const notes = [];
+      for (const [bi, batch] of batches.entries()) {
+        const pdfs = [];
+        for (const f of batch) pdfs.push({ name: f.name, base64: await bytesToBase64(f.bytes) });
+        const prefix = batches.length > 1 ? `Batch ${bi + 1} of ${batches.length}: ` : "";
+        const res = await ai.readDrawingWithClaude({ apiKey, pdfs, onProgress: (m) => setStatus(prefix + m, "busy") });
+        panels.push(...res.panels);
+        if (res.notes) notes.push(res.notes);
+      }
       const low = panels.filter((p) => p.confidence === "low").length;
-      setStatus(`AI read complete: ${panels.length} panel marks${low ? `, ${low} flagged low confidence (highlighted)` : ""}.`);
+      setStatus(`AI read complete: ${panels.length} panels${low ? `, ${low} flagged low confidence (highlighted)` : ""}.`);
       const notesEl = $("ai-notes");
-      notesEl.hidden = !notes;
-      notesEl.textContent = notes ? `Notes from the AI read:\n${notes}` : "";
+      notesEl.hidden = !notes.length;
+      notesEl.textContent = notes.length ? `Notes from the AI read:\n${notes.join("\n")}` : "";
       if (panels.length) addPanels(panels, "AI read");
-      else toast("The AI read didn't find any panels in this drawing.", 4000);
+      else toast("The AI read didn't find any panels in these drawings.", 4000);
     } catch (err) {
       console.error(err);
       setStatus(ai.describeError(err), "error");
@@ -451,15 +531,16 @@ let calibPts = [];
 let renderTask = null;
 
 $("btn-show-viewer").addEventListener("click", async () => {
-  if (!doc.pdf) return toast("Upload a PDF first.");
+  if (!active()) return toast("Upload a PDF first.");
   $("viewer").hidden = false;
   await renderPage();
   $("viewer").scrollIntoView({ behavior: "smooth", block: "start" });
 });
 
 async function renderPage() {
-  if (!doc.pdf) return;
-  const page = await doc.pdf.getPage(doc.page);
+  const f = active();
+  if (!f) return;
+  const page = await f.pdf.getPage(doc.page);
   const base = page.getViewport({ scale: 1 });
   const fit = Math.min(1.6, (($("viewer").clientWidth || 900) - 30) / base.width);
   renderScale = fit * doc.zoom;
@@ -483,11 +564,16 @@ async function renderPage() {
   } catch (e) {
     if (e?.name !== "RenderingCancelledException") throw e;
   }
-  $("pg-label").textContent = `Page ${doc.page} / ${doc.pdf.numPages}`;
+  $("pg-label").textContent = `Page ${doc.page} / ${f.pdf.numPages}`;
   $("zoom-label").textContent = `${Math.round(doc.zoom * 100)}%`;
   drawOverlay();
 }
 
+$("file-select").addEventListener("change", (e) => {
+  doc.current = Number(e.target.value) || 0;
+  doc.page = 1;
+  renderPage();
+});
 $("pg-prev").addEventListener("click", () => {
   if (doc.page > 1) {
     doc.page--;
@@ -495,7 +581,7 @@ $("pg-prev").addEventListener("click", () => {
   }
 });
 $("pg-next").addEventListener("click", () => {
-  if (doc.pdf && doc.page < doc.pdf.numPages) {
+  if (active() && doc.page < active().pdf.numPages) {
     doc.page++;
     renderPage();
   }
@@ -589,8 +675,9 @@ overlay.addEventListener("pointerup", (e) => {
       width,
       height,
       page: doc.page,
-      source: "measured on drawing",
-      rect: { page: doc.page, x: Math.min(d.a.x, d.b.x), y: Math.min(d.a.y, d.b.y), w: wPt, h: hPt },
+      file: active()?.name || null,
+      source: `${active()?.name ? active().name + " · " : ""}measured on drawing`,
+      rect: { file: active()?.name || null, page: doc.page, x: Math.min(d.a.x, d.b.x), y: Math.min(d.a.y, d.b.y), w: wPt, h: hPt },
     }),
   );
   renderTable();
@@ -626,7 +713,7 @@ function drawOverlay() {
 
   for (const p of state.panels) {
     const r = p.rect;
-    if (!r || r.page !== doc.page) continue;
+    if (!r || r.page !== doc.page || (r.file && r.file !== active()?.name)) continue;
     octx.fillStyle = "rgba(217,102,31,.12)";
     octx.strokeStyle = accent;
     octx.fillRect(r.x * S, r.y * S, r.w * S, r.h * S);
@@ -678,8 +765,8 @@ $("btn-csv").addEventListener("click", () => {
     ["Quote", state.job.quote],
     ["Date", state.job.date],
     [],
-    ["Mark", "Qty", "Width mm", "Height mm", "Thickness mm", "Openings", "Edge lm", "Area m2", "Linear $", "Area $", "Total $"],
-    ...q.lines.map((l) => [l.mark, l.qty, l.width, l.height, l.thickness, l.openings, round(l.linearM), round(l.areaM2), round(l.linearCost), round(l.areaCost), round(l.total)]),
+    ["Mark", "Qty", "Width mm", "Height mm", "Thickness mm", "Drawing m2", "Openings", "Edge lm", "Area m2", "Linear $", "Area $", "Total $"],
+    ...q.lines.map((l) => [l.mark, l.qty, l.width, l.height, l.thickness, l.area, l.openings, round(l.linearM), round(l.areaM2), round(l.linearCost), round(l.areaCost), round(l.total)]),
     [],
     ["Panels", q.panelCount],
     ["Total edge lm", round(q.totalLinearM)],

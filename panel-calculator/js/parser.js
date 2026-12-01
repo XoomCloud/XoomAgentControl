@@ -92,6 +92,70 @@ function openingsFromText(text) {
   return out;
 }
 
+// Shop-drawing title block (Tekla Structures and similar), one panel per sheet:
+//   TILT UP-P17 / THICKNESS [mm] 150 / LENGTH [mm] 3947 / HEIGHT [mm] 4830 / AREA [m²] 18.84
+const TB_NUM = "([0-9][0-9,]*(?:\\.[0-9]+)?)";
+const TB_FIELD = (label, unit) => new RegExp(`\\b${label}\\s*(?:\\[\\s*${unit}\\s*\\]|\\(\\s*${unit}\\s*\\))?\\s*[:=]?\\s*${TB_NUM}`, "i");
+const TB = {
+  thickness: TB_FIELD("THICKNESS", "mm"),
+  length: TB_FIELD("(?:LENGTH|WIDTH)", "mm"),
+  height: TB_FIELD("HEIGHT", "mm"),
+  area: TB_FIELD("AREA", "m(?:²|2|\\^2)"),
+  weight: TB_FIELD("WEIGHT", "t"),
+};
+const TB_MARK_RE = /\b(?:TILT[\s-]*UP|PANEL(?:\s*(?:MARK|NO\.?|ID))?)\s*[-–:]?\s*([A-Z]{0,4}[-_]?\d{1,4}[A-Z]?)\b/i;
+const DWG_NO_RE = /\bDrawing\s*No\.?\s*:?\s*([A-Z]{1,4}[-_]?\d{1,4}[A-Z]?)\b/i;
+
+const tbNumber = (re, text) => {
+  const m = text.match(re);
+  if (!m) return null;
+  const n = Number(m[1].replace(/,/g, ""));
+  return Number.isFinite(n) ? n : null;
+};
+
+/**
+ * Read a single-panel title block from a sheet's lines. Returns null unless the
+ * sheet has a mark plus length and height in labelled fields.
+ */
+export function extractTitleBlock(lines) {
+  // Each line on its own so a label only ever reads the value beside it.
+  const texts = lines.map((l) => (typeof l === "string" ? l : l.text));
+  const find = (re) => {
+    for (const t of texts) {
+      const v = tbNumber(re, t);
+      if (v !== null) return v;
+    }
+    return null;
+  };
+  const length = find(TB.length);
+  const height = find(TB.height);
+  if (!(length >= 100 && height >= 100)) return null;
+
+  let mark = null;
+  for (const t of texts) {
+    const m = t.match(TB_MARK_RE) || t.match(DWG_NO_RE);
+    if (m) {
+      mark = m[1].toUpperCase().replace(/[-_]/g, "");
+      break;
+    }
+  }
+  if (!mark) return null;
+
+  const thickness = find(TB.thickness);
+  const area = find(TB.area);
+  const weight = find(TB.weight);
+  return {
+    mark,
+    qty: 1,
+    width: Math.round(length),
+    height: Math.round(height),
+    thickness: thickness ? Math.round(thickness) : null,
+    area: area && area > 0 && area < 1000 ? area : null,
+    weight,
+    openings: [],
+  };
+}
+
 /** Extract candidate panels from the pages' text. */
 export function extractPanels(pages) {
   const byMark = new Map();
@@ -100,6 +164,22 @@ export function extractPanels(pages) {
   for (const pg of pages) {
     const lines = groupLines(pg.items);
     lines.forEach((l) => allLines.push({ page: pg.page, text: l.text }));
+
+    // Shop drawing with a title block: trust it and skip the loose heuristics,
+    // which would otherwise pick up hardware codes and dimension strings.
+    const tb = extractTitleBlock(lines);
+    if (tb) {
+      const key = tb.mark;
+      const candidate = {
+        ...tb,
+        page: pg.page,
+        file: pg.file || null,
+        source: `${pg.file ? pg.file + " · " : ""}title block${tb.area ? ` · ${tb.area} m²` : ""}`,
+        titleBlock: true,
+      };
+      if (!byMark.has(key) || !byMark.get(key).titleBlock) byMark.set(key, candidate);
+      continue;
+    }
 
     for (let li = 0; li < lines.length; li++) {
       const text = lines[li].text;
@@ -123,6 +203,7 @@ export function extractPanels(pages) {
         const openings = openingsFromText(segment);
 
         const existing = byMark.get(mark);
+        if (existing?.titleBlock) return;
         const candidate = {
           mark,
           qty: qty > 0 ? qty : 1,
@@ -130,7 +211,9 @@ export function extractPanels(pages) {
           height: dims?.height ?? null,
           thickness: dims?.thickness ?? null,
           openings,
+          area: null,
           page: pg.page,
+          file: pg.file || null,
           source: (m[0] + segment).trim().slice(0, 140),
         };
         // Same mark appears on plans, elevations and schedules: keep the

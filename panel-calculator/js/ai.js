@@ -15,13 +15,17 @@ const PANEL_SCHEMA = {
       items: {
         type: "object",
         additionalProperties: false,
-        required: ["mark", "qty", "width_mm", "height_mm", "thickness_mm", "openings", "page", "confidence"],
+        required: ["mark", "qty", "width_mm", "height_mm", "thickness_mm", "area_m2", "openings", "file", "page", "confidence"],
         properties: {
           mark: { type: "string", description: "Panel mark/ID as shown on the drawing, e.g. P1, PNL-07" },
           qty: { type: "integer", description: "Number of identical panels with this mark" },
           width_mm: { type: "number", description: "Overall panel width (length along the wall) in mm" },
           height_mm: { type: "number", description: "Overall panel height in mm" },
           thickness_mm: { type: ["number", "null"] },
+          area_m2: {
+            type: ["number", "null"],
+            description: "Face area of one side in m² exactly as stated on the drawing (e.g. title block 'AREA [m²]'); null if the drawing doesn't state it",
+          },
           openings: {
             type: "array",
             items: {
@@ -35,7 +39,8 @@ const PANEL_SCHEMA = {
               },
             },
           },
-          page: { type: ["integer", "null"], description: "PDF page the panel was read from" },
+          file: { type: ["string", "null"], description: "File name of the drawing the panel was read from" },
+          page: { type: ["integer", "null"], description: "Page within that file" },
           confidence: { type: "string", enum: ["high", "medium", "low"] },
         },
       },
@@ -49,6 +54,7 @@ You read structural / shop drawings (panel layouts, elevations, panel schedules)
 Rules:
 - One entry per distinct panel mark. If the drawing shows several identical panels sharing a mark, set qty accordingly. Never list the same panel twice (it often appears on plan, elevation and schedule sheets).
 - Dimensions in millimetres: width = horizontal length of the panel, height = vertical height. Prefer dimensions from a panel schedule table; otherwise read the elevation dimension strings. Convert metres to mm.
+- Shop drawings often show one panel per sheet with a title block (e.g. Tekla: "TILT UP-P17", THICKNESS, LENGTH, HEIGHT, AREA [m²]). Use the title block values: LENGTH is the width. Copy AREA [m²] exactly into area_m2 - do not recalculate it.
 - List openings (doors, windows, roller doors, penetrations) in each panel with their sizes.
 - If a value can't be read, give your best estimate and mark confidence "low"; explain in notes.
 - Do not invent panels that are not on the drawings.`;
@@ -56,13 +62,13 @@ Rules:
 /**
  * @param {object} opts
  * @param {string} opts.apiKey
- * @param {string} opts.pdfBase64  base64 PDF (no data: prefix)
+ * @param {{name: string, base64: string}[]} opts.pdfs  drawings as base64 PDFs (no data: prefix)
  * @param {(msg: string) => void} [opts.onProgress]
  */
-export async function readDrawingWithClaude({ apiKey, pdfBase64, onProgress = () => {} }) {
+export async function readDrawingWithClaude({ apiKey, pdfs, onProgress = () => {} }) {
   const client = new Anthropic({ apiKey, dangerouslyAllowBrowser: true });
 
-  onProgress("Sending drawing to Claude…");
+  onProgress(`Sending ${pdfs.length} drawing${pdfs.length > 1 ? "s" : ""} to Claude…`);
   const stream = client.beta.messages.stream({
     model: MODEL,
     max_tokens: 64000,
@@ -78,8 +84,15 @@ export async function readDrawingWithClaude({ apiKey, pdfBase64, onProgress = ()
       {
         role: "user",
         content: [
-          { type: "document", source: { type: "base64", media_type: "application/pdf", data: pdfBase64 } },
-          { type: "text", text: "Read these tilt-up panel drawings and return the complete panel schedule." },
+          ...pdfs.map((p) => ({
+            type: "document",
+            title: p.name,
+            source: { type: "base64", media_type: "application/pdf", data: p.base64 },
+          })),
+          {
+            type: "text",
+            text: `Read these ${pdfs.length} tilt-up panel drawing file(s) (${pdfs.map((p) => p.name).join(", ")}) and return the complete panel schedule.`,
+          },
         ],
       },
     ],
@@ -113,10 +126,12 @@ export async function readDrawingWithClaude({ apiKey, pdfBase64, onProgress = ()
     width: Math.round(p.width_mm) || null,
     height: Math.round(p.height_mm) || null,
     thickness: p.thickness_mm ? Math.round(p.thickness_mm) : null,
+    area: p.area_m2 > 0 ? p.area_m2 : null,
     openings: (p.openings || []).map((o) => ({ w: Math.round(o.width_mm), h: Math.round(o.height_mm), count: o.count || 1 })),
     page: p.page ?? null,
+    file: p.file ?? null,
     confidence: p.confidence,
-    source: "AI",
+    source: `AI${p.file ? " · " + p.file : ""}${p.confidence ? " · " + p.confidence + " confidence" : ""}`,
   }));
   return { panels, notes: data.notes || "" };
 }

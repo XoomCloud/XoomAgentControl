@@ -142,6 +142,7 @@ table { border-collapse: collapse; width: 100%; }
 #panel-table input.qty { width: 56px; }
 #panel-table input.dim { width: 82px; }
 #panel-table input.thk { width: 60px; }
+#panel-table input.area { width: 76px; }
 #panel-table input.open { min-width: 150px; }
 #panel-table input.invalid { border-color: var(--warn); }
 .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -183,3 +184,6 @@ th.num { text-align: right !important; }
   .src { display: none; }
   .table-scroll { overflow: visible; }
 }
+
+.calc.dwg { color: var(--ok); font-weight: 600; }
+.file-select { max-width: 220px; padding: 4px 6px; }
