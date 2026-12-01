@@ -34,6 +34,7 @@ export const DEFAULT_SETTINGS = {
   edgeOpenings: true,
   faces: 1, // 1 = one face patched, 2 = both faces
   deductOpenings: true,
+  useDrawingArea: true, // prefer the m² stated on the drawing when present
   minimumCharge: 0,
   gst: true,
   gstRate: 10,
@@ -59,13 +60,21 @@ export function measurePanel(panel, settings) {
   if (s.edgeOpenings) edgeMm += openingPerimMm;
 
   const grossAreaMm2 = W * H;
-  const netAreaMm2 = Math.max(0, grossAreaMm2 - (s.deductOpenings ? openingAreaMm2 : 0));
+  // An area taken off the drawing (e.g. a Tekla title block "AREA [m²]") is the
+  // panel's real face area - it already allows for steps, rebates and openings -
+  // so it is used as-is instead of W x H minus openings.
+  const drawingArea = Number(panel.area);
+  const useDrawingArea = s.useDrawingArea !== false && drawingArea > 0;
+  const netAreaMm2 = useDrawingArea
+    ? drawingArea * 1e6
+    : Math.max(0, grossAreaMm2 - (s.deductOpenings ? openingAreaMm2 : 0));
   const faces = Number(s.faces) === 2 ? 2 : 1;
 
   return {
     linearM: edgeMm / 1000,
     areaM2: (netAreaMm2 * faces) / 1e6,
     grossAreaM2: grossAreaMm2 / 1e6,
+    areaFromDrawing: useDrawingArea,
     openingCount: openings.reduce((n, o) => n + o.count, 0),
   };
 }
@@ -88,6 +97,7 @@ export function quote(panels, settings) {
       qty,
       unitLinearM: m.linearM,
       unitAreaM2: m.areaM2,
+      areaFromDrawing: m.areaFromDrawing,
       linearM,
       areaM2,
       linearCost,

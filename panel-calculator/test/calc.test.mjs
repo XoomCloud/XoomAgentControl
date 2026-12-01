@@ -99,3 +99,42 @@ test("extractPanels: elevation label with size on next line", () => {
   assert.equal(panels[0].mark, "P12");
   assert.equal(panels[0].width, 6000);
 });
+
+test("extractPanels: Tekla shop-drawing title block (one panel per sheet)", () => {
+  // Mirrors the layout of a Tekla tilt-up sheet: title block on the right,
+  // dimension strings and hardware codes elsewhere on the same baselines.
+  const page = (file, mark, t, l, h, area) => ({
+    page: 1,
+    file,
+    items: [
+      item(`TILT UP-${mark}`, 1000, 800),
+      item("THICKNESS [mm]", 1000, 785), item(String(t), 1150, 785),
+      item("3947", 300, 770), item("LENGTH [mm]", 1000, 770), item(String(l), 1150, 770),
+      item("HEIGHT [mm]", 1000, 755), item(String(h), 1150, 755),
+      item("WEIGHT [t]", 1000, 740), item("6.89", 1150, 740),
+      item("AREA [m²]", 1000, 725), item(String(area), 1150, 725),
+      item("FE20095 - NS", 1000, 600), item("5", 1150, 600),
+      item("190", 200, 650), item("3436", 300, 650), item("150", 400, 650), item("171 FE20095", 450, 650),
+      item("Drawing No.", 1000, 100), item(mark, 1000, 88),
+    ],
+  });
+  const { panels } = extractPanels([page("P17_Rev_0.pdf", "P17", 150, 3947, 4830, 18.84), page("P21_Rev_0.pdf", "P21", 150, 1121, 4760, 5.34)]);
+  assert.deepEqual(panels.map((p) => p.mark), ["P17", "P21"]);
+  assert.equal(panels[0].width, 3947);
+  assert.equal(panels[0].height, 4830);
+  assert.equal(panels[0].thickness, 150);
+  assert.equal(panels[0].area, 18.84);
+  assert.equal(panels[0].file, "P17_Rev_0.pdf");
+  assert.equal(panels[1].area, 5.34);
+});
+
+test("drawing area overrides W x H for m² pricing; edges still from W and H", () => {
+  const p17 = { qty: 1, width: 3947, height: 4830, area: 18.84 };
+  const m = measurePanel(p17, {});
+  close(m.areaM2, 18.84);
+  close(m.linearM, 2 * (3.947 + 4.83));
+  assert.equal(m.areaFromDrawing, true);
+  close(measurePanel(p17, { faces: 2 }).areaM2, 37.68);
+  // switched off -> back to W x H
+  close(measurePanel(p17, { useDrawingArea: false }).areaM2, 3.947 * 4.83);
+});

@@ -40,17 +40,17 @@
     <section class="card no-print">
       <h2><span class="step">2</span> Upload drawings</h2>
       <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Upload PDF drawing">
-        <input id="file-input" type="file" accept="application/pdf,.pdf" hidden />
+        <input id="file-input" type="file" accept="application/pdf,.pdf" multiple hidden />
         <svg viewBox="0 0 24 24" width="36" height="36" aria-hidden="true"><path fill="currentColor" d="M12 3l5 5h-3v6h-4V8H7l5-5zm-7 14h14v2H5v-2z"/></svg>
-        <p><strong>Drop a PDF of the plans here</strong> or click to choose a file</p>
-        <p class="muted small">Panel layouts, elevations or panel schedules. The file stays on your computer unless you use the AI reader.</p>
+        <p><strong>Drop the panel drawings here</strong> or click to choose files</p>
+        <p class="muted small">Select all the PDFs for the job at once (one per panel is fine), or a single drawing set. Shop drawings with a title block (mark, length, height, area m²) are read automatically. Files stay on your computer unless you use the AI read.</p>
       </div>
       <div id="file-status" class="status" hidden></div>
 
       <div id="detect-actions" class="detect-actions" hidden>
         <div class="detect-option">
           <h3>Quick read <span class="tag">free · instant</span></h3>
-          <p class="muted small">Reads the text in CAD-exported PDFs and looks for panel marks (P1, PNL-02…) with sizes like 6000 x 8400.</p>
+          <p class="muted small">Reads the text in CAD-exported PDFs: shop-drawing title blocks (e.g. Tekla <em>TILT UP-P17, LENGTH, HEIGHT, AREA m²</em>) and panel schedules or labels like P1 6000 x 8400. Runs automatically on upload.</p>
           <button id="btn-quick" class="btn" type="button">Find panels from text</button>
         </div>
         <div class="detect-option">
@@ -74,6 +74,7 @@
       <div id="viewer" class="viewer" hidden>
         <div class="viewer-toolbar">
           <div class="tool-group">
+            <select id="file-select" class="small file-select" aria-label="Drawing" hidden></select>
             <button id="pg-prev" class="btn small ghost" type="button" aria-label="Previous page">‹</button>
             <span id="pg-label" class="small">Page 1 / 1</span>
             <button id="pg-next" class="btn small ghost" type="button" aria-label="Next page">›</button>
@@ -129,7 +130,8 @@
             <label class="small">Faces patched
               <select id="faces"><option value="1">One face</option><option value="2">Both faces</option></select>
             </label>
-            <label class="check small"><input id="deduct-openings" type="checkbox" /> Deduct openings from area</label>
+            <label class="check small"><input id="use-drawing-area" type="checkbox" /> Use the m² on the drawing when it's given</label>
+            <label class="check small"><input id="deduct-openings" type="checkbox" /> Deduct openings from area (when working it out from W × H)</label>
           </div>
         </div>
         <div class="rate-box">
@@ -152,12 +154,13 @@
           <button id="btn-clear" class="btn small ghost" type="button">Clear all</button>
         </div>
       </div>
-      <p class="small muted no-print">Sizes in millimetres. Openings as <code>W x H</code>, comma separated; use <code>2@900x900</code> for two the same. Check every row against the drawings before quoting.</p>
+      <p class="small muted no-print">Sizes in millimetres. <strong>Dwg m²</strong> is the area stated on the drawing - when it's filled in, it's used for square-metre pricing instead of width × height. Openings as <code>W x H</code>, comma separated; use <code>2@900x900</code> for two the same. Check every row against the drawings before quoting.</p>
       <div class="table-scroll">
         <table id="panel-table">
           <thead>
             <tr>
-              <th>Mark</th><th class="num">Qty</th><th class="num">Width</th><th class="num">Height</th><th class="num">Thk</th>
+              <th>Mark</th><th class="num">Qty</th><th class="num" title="Horizontal length of the panel">Length</th><th class="num">Height</th><th class="num">Thk</th>
+              <th class="num col-area" title="Face area stated on the drawing">Dwg m²</th>
               <th>Openings</th>
               <th class="num col-linear">Edge lm</th><th class="num col-area">Area m²</th>
               <th class="num col-linear">Linear $</th><th class="num col-area">Area $</th><th class="num">Total</th><th class="no-print"></th>

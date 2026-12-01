@@ -6,9 +6,12 @@ finds how many panels there are and their sizes, then prices the job by **linear
 
 ## Features
 
-- **PDF upload** (drag and drop). The file stays in the browser unless you use the AI read.
+- **PDF upload** (drag and drop). Upload a whole job at once, e.g. one shop drawing per panel.
+  Files stay in the browser unless you use the AI read.
 - **Three ways to get the panels:**
-  1. **Quick read** (free, instant). Reads the text in CAD-exported PDFs and finds panel marks
+  1. **Quick read** (free, instant, runs on upload). Reads shop-drawing title blocks such as
+     Tekla's (`TILT UP-P17`, `THICKNESS [mm]`, `LENGTH [mm]`, `HEIGHT [mm]`, `AREA [m²]`) exactly.
+     For other drawings it reads the text in CAD-exported PDFs and finds panel marks
      (`P1`, `PNL-02`, `PANEL 3A`, `TP4`…) with their sizes, from schedule rows
      (`P1 6000 8400 200`) or labels (`6000 x 8400`, `6.4 x 9.25` m). It also picks up quantities
      (`2 OFF`, `QTY 3`) and openings (`RSD 4000x4500`, `PA DOOR 920x2100`). When the same mark shows
@@ -34,7 +37,9 @@ finds how many panels there are and their sizes, then prices the job by **linear
 For each panel (W × H mm, quantity Q):
 
 - Edge lm = (top W + bottom W + 2H for the sides + opening perimeters, using the edges you ticked) ÷ 1000 × Q
-- Area m² = (W × H − openings if deducted) × faces ÷ 1,000,000 × Q
+- Area m² = the **area stated on the drawing** (Dwg m²) when there is one, otherwise
+  (W × H − openings if deducted) ÷ 1,000,000; then × faces × Q. The drawing's figure already
+  allows for steps, rebates and openings, so non-rectangular panels such as stepped ones are priced on their real area.
 - Cost = edge lm × linear rate (if on) + area m² × area rate (if on)
 
 ## Run locally
