@@ -187,3 +187,16 @@ th.num { text-align: right !important; }
 
 .calc.dwg { color: var(--ok); font-weight: 600; }
 .file-select { max-width: 220px; padding: 4px 6px; }
+
+.rate-note { margin: 0; }
+.closed-loop { margin: 4px 0 10px; }
+#joint-table { min-width: 460px; max-width: 680px; font-size: .88rem; }
+#joint-table th { text-align: left; font-size: .75rem; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); font-weight: 600; padding: 8px 4px; border-bottom: 1px solid var(--line-strong); }
+#joint-table td { padding: 4px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+#joint-table input[type=number] { width: 96px; padding: 5px 6px; font-size: .88rem; }
+#joint-table tr.off td:not(:first-child) { opacity: .45; text-decoration: line-through; }
+#joint-table .tag { margin-left: 6px; }
+.add-joint { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
+.add-joint select { width: auto; min-width: 90px; }
+.add-joint input { width: 180px; }
+@media print { #joint-table tr.off { display: none; } #joint-table { min-width: 0; } #joint-table input { border: 0; background: none; padding: 0; } }

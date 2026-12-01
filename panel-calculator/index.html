@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Tilt Panel Patch Calculator</title>
-  <meta name="description" content="Upload tilt-up panel drawings, count panels and price concrete patching by linear metre of edge and/or square metre of surface." />
+  <meta name="description" content="Upload tilt-up panel drawings, count panels and price concrete patching by linear metre of panel joint and/or square metre of surface." />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -109,16 +109,15 @@
       <h2><span class="step">3</span> Rates &amp; what gets charged</h2>
       <div class="rates">
         <div class="rate-box" id="rate-linear-box">
-          <label class="check big"><input id="charge-linear" type="checkbox" /> Charge per linear metre of edge</label>
+          <label class="check big"><input id="charge-linear" type="checkbox" /> Charge per linear metre of panel joint</label>
           <div class="money-input">
             <span>$</span><input id="linear-rate" type="number" min="0" step="0.01" inputmode="decimal" placeholder="0.00" aria-label="Linear rate per metre" /><span>/ lm</span>
           </div>
+          <p class="small muted rate-note">Charged on the vertical joints where two panels meet, each counted once. Check the joints in step 5.</p>
           <fieldset class="edges">
-            <legend class="small muted">Edges included</legend>
-            <label class="check small"><input id="edge-top" type="checkbox" /> Top</label>
-            <label class="check small"><input id="edge-bottom" type="checkbox" /> Bottom</label>
-            <label class="check small"><input id="edge-sides" type="checkbox" /> Both sides</label>
-            <label class="check small"><input id="edge-openings" type="checkbox" /> Opening edges</label>
+            <legend class="small muted">If a job needs it, also charge</legend>
+            <label class="check small"><input id="charge-top" type="checkbox" /> Top edges</label>
+            <label class="check small"><input id="charge-bottom" type="checkbox" /> Bottom edges</label>
           </fieldset>
         </div>
         <div class="rate-box" id="rate-area-box">
@@ -162,7 +161,7 @@
               <th>Mark</th><th class="num">Qty</th><th class="num" title="Horizontal length of the panel">Length</th><th class="num">Height</th><th class="num">Thk</th>
               <th class="num col-area" title="Face area stated on the drawing">Dwg m²</th>
               <th>Openings</th>
-              <th class="num col-linear">Edge lm</th><th class="num col-area">Area m²</th>
+              <th class="num col-linear" title="This panel's half share of the joints either side of it, plus its top/bottom edges if those are charged">Linear lm</th><th class="num col-area">Area m²</th>
               <th class="num col-linear">Linear $</th><th class="num col-area">Area $</th><th class="num">Total</th><th class="no-print"></th>
             </tr>
           </thead>
@@ -172,18 +171,46 @@
       <div id="empty-state" class="empty">No panels yet - upload a drawing above or add panels by hand.</div>
     </section>
 
+    <!-- Joints -->
+    <section class="card" id="joints-card">
+      <div class="card-head">
+        <h2><span class="step">5</span> Panel joints <span id="joint-count-badge" class="badge">0</span></h2>
+        <div class="no-print head-actions">
+          <button id="btn-reset-joints" class="btn small ghost" type="button">Reset joints</button>
+        </div>
+      </div>
+      <p class="small muted no-print">Each joint is where two panels meet, counted once. They're worked out from the panel marks in order (P17 meets P18, P18 meets P19…), and each joint's length is the shorter of the two panel heights. Untick a joint that isn't there (a gap, a column, the end of a wall), change a length, or add a joint by hand.</p>
+      <label class="check small no-print closed-loop"><input id="closed-loop" type="checkbox" /> The last panel meets the first (panels go all the way round the building)</label>
+      <div class="table-scroll">
+        <table id="joint-table">
+          <thead>
+            <tr><th class="no-print">Charge</th><th>Joint</th><th class="num">Length mm</th><th class="num">lm</th><th class="no-print"></th></tr>
+          </thead>
+          <tbody id="joint-body"></tbody>
+        </table>
+      </div>
+      <div id="joints-empty" class="empty">Joints appear here once there are two or more panels.</div>
+      <div class="add-joint no-print">
+        <select id="joint-a" aria-label="First panel"></select>
+        <span aria-hidden="true">↔</span>
+        <select id="joint-b" aria-label="Second panel"></select>
+        <input id="joint-len" type="number" min="0" step="any" inputmode="decimal" placeholder="Length mm (optional)" aria-label="Joint length in mm" />
+        <button id="btn-add-joint" class="btn small" type="button">+ Add joint</button>
+      </div>
+    </section>
+
     <!-- Summary -->
     <section class="card summary-card">
-      <h2><span class="step">5</span> Quote summary</h2>
+      <h2><span class="step">6</span> Quote summary</h2>
       <div class="summary">
         <div class="stats">
           <div class="stat"><span class="stat-label">Panels</span><span id="s-panels" class="stat-value">0</span></div>
-          <div class="stat"><span class="stat-label">Total edge</span><span id="s-linear" class="stat-value">0 lm</span></div>
+          <div class="stat"><span id="s-linear-label" class="stat-label">Joints</span><span id="s-linear" class="stat-value">0 lm</span></div>
           <div class="stat"><span class="stat-label">Total surface</span><span id="s-area" class="stat-value">0 m²</span></div>
         </div>
         <table class="totals">
           <tbody>
-            <tr id="t-linear-row"><td id="t-linear-label">Edge patching</td><td id="t-linear" class="num">$0.00</td></tr>
+            <tr id="t-linear-row"><td id="t-linear-label">Joint patching</td><td id="t-linear" class="num">$0.00</td></tr>
             <tr id="t-area-row"><td id="t-area-label">Surface patching</td><td id="t-area" class="num">$0.00</td></tr>
             <tr id="t-min-row" hidden><td>Minimum charge applied</td><td class="num muted">✓</td></tr>
             <tr class="sub"><td>Subtotal (ex GST)</td><td id="t-sub" class="num">$0.00</td></tr>

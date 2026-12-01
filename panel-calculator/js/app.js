@@ -1,8 +1,17 @@
-import * as pdfjsLib from "https://cdn.jsdelivr.net/npm/pdfjs-dist@5.7.284/build/pdf.min.mjs";
-import { DEFAULT_SETTINGS, quote, parseOpenings, formatOpenings, round } from "./calc.js";
+import { DEFAULT_SETTINGS, quote, parseOpenings, formatOpenings, round, markCompare } from "./calc.js";
 import { extractPanels } from "./parser.js";
 
-pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdn.jsdelivr.net/npm/pdfjs-dist@5.7.284/build/pdf.worker.min.mjs";
+// pdf.js is hosted with the site (legacy build, so older Safari/Edge work too) and
+// loaded on first upload. If it fails, the rest of the calculator keeps working.
+let pdfjsPromise = null;
+function loadPdfjs() {
+  pdfjsPromise ??= import("../vendor/pdfjs/pdf.min.mjs").then((lib) => {
+    lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs", import.meta.url).href;
+    return lib;
+  });
+  pdfjsPromise.catch(() => (pdfjsPromise = null));
+  return pdfjsPromise;
+}
 
 const STORE_KEY = "tilt-patch-calc:v1";
 const KEY_STORE = "tilt-patch-calc:anthropic-key";
@@ -22,6 +31,9 @@ const state = load() || {
   panels: [],
 };
 state.settings = { ...DEFAULT_SETTINGS, ...state.settings };
+state.jointOverrides ||= {}; // per-joint edits: { "P17|P18": { include, length } }
+state.extraJoints ||= []; // joints added by hand: [{ id, a, b, length }]
+const jointOpts = () => ({ overrides: state.jointOverrides, extra: state.extraJoints });
 
 // Uploaded drawings. A job is often one PDF per panel, so several files can be loaded.
 const doc = { files: [], current: 0, page: 1, zoom: 1, mmPerPt: null };
@@ -36,17 +48,23 @@ function load() {
     return null;
   }
 }
-let saveTimer;
+let saveTimer = null;
+function saveNow() {
+  clearTimeout(saveTimer);
+  saveTimer = null;
+  try {
+    localStorage.setItem(STORE_KEY, JSON.stringify(state));
+  } catch {
+    /* storage unavailable - app still works for this session */
+  }
+}
 function save() {
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    try {
-      localStorage.setItem(STORE_KEY, JSON.stringify(state));
-    } catch {
-      /* storage unavailable - app still works for this session */
-    }
-  }, 250);
+  saveTimer = setTimeout(saveNow, 250);
 }
+// Don't lose the last edit when the tab is closed or reloaded straight after it.
+window.addEventListener("pagehide", () => saveTimer && saveNow());
+document.addEventListener("visibilitychange", () => document.visibilityState === "hidden" && saveTimer && saveNow());
 
 function toast(msg, ms = 2600) {
   const t = $("toast");
@@ -77,10 +95,9 @@ for (const [id, key] of Object.entries(jobFields)) {
 const checkSettings = {
   "charge-linear": "chargeLinear",
   "charge-area": "chargeArea",
-  "edge-top": "edgeTop",
-  "edge-bottom": "edgeBottom",
-  "edge-sides": "edgeSides",
-  "edge-openings": "edgeOpenings",
+  "closed-loop": "closedLoop",
+  "charge-top": "chargeTop",
+  "charge-bottom": "chargeBottom",
   "deduct-openings": "deductOpenings",
   "use-drawing-area": "useDrawingArea",
   gst: "gst",
@@ -227,9 +244,132 @@ function renderTable() {
   drawOverlay();
 }
 
+// ---------------------------------------------------------------- joints
+let jointSignature = "";
+function renderJoints(joints) {
+  $("joint-count-badge").textContent = joints.filter((j) => j.include && j.length > 0).length;
+  $("joints-empty").hidden = joints.length > 0;
+  $("joints-card").hidden = !state.settings.chargeLinear;
+  const body = $("joint-body");
+  const sig = joints.map((j) => j.key).join(",");
+  if (sig !== jointSignature) {
+    // Structure changed (panels added/removed/renamed): rebuild the rows.
+    jointSignature = sig;
+    body.innerHTML = "";
+    for (const j of joints) {
+      const tr = document.createElement("tr");
+      tr.dataset.key = j.key;
+      const inc = document.createElement("input");
+      inc.type = "checkbox";
+      inc.setAttribute("aria-label", `Charge joint ${j.a} to ${j.b}`);
+      inc.addEventListener("change", () => {
+        if (j.manual) return;
+        const o = (state.jointOverrides[j.key] ||= {});
+        if (inc.checked) delete o.include;
+        else o.include = false;
+        cleanOverride(j.key);
+        updateCalcs();
+        save();
+      });
+      const len = document.createElement("input");
+      len.type = "number";
+      len.min = "0";
+      len.step = "any";
+      len.inputMode = "decimal";
+      len.className = "num";
+      len.setAttribute("aria-label", `Length of joint ${j.a} to ${j.b} in mm`);
+      len.addEventListener("input", () => {
+        const v = len.value === "" ? null : Number(len.value);
+        if (j.manual) {
+          const x = state.extraJoints.find((e) => e.id === j.manualId);
+          if (x) x.length = v > 0 ? v : null;
+        } else {
+          const o = (state.jointOverrides[j.key] ||= {});
+          if (v > 0) o.length = v;
+          else delete o.length;
+          cleanOverride(j.key);
+        }
+        updateCalcs();
+        save();
+      });
+      const name = document.createElement("span");
+      name.textContent = `${j.a} ↔ ${j.b}`;
+      const nameTd = cell(name);
+      if (j.manual) nameTd.insertAdjacentHTML("beforeend", '<span class="tag">added</span>');
+      const del = document.createElement("button");
+      del.type = "button";
+      del.className = "icon-btn";
+      del.textContent = "✕";
+      del.title = "Remove this joint";
+      del.hidden = !j.manual;
+      del.addEventListener("click", () => {
+        state.extraJoints = state.extraJoints.filter((e) => e.id !== j.manualId);
+        updateCalcs();
+        save();
+      });
+      tr.append(cell(inc, "no-print"), nameTd, cell(len, "num"), cell("", "num calc j-lm"), cell(del, "no-print"));
+      body.append(tr);
+    }
+    updateJointPickers();
+  }
+  // Refresh values in place so typing in a length box keeps focus.
+  joints.forEach((j, i) => {
+    const tr = body.children[i];
+    if (!tr) return;
+    const [inc, len] = tr.querySelectorAll("input");
+    inc.checked = j.include;
+    inc.disabled = j.manual;
+    len.placeholder = String(Math.round(j.defaultLength));
+    if (document.activeElement !== len) len.value = j.manual ? (j.length > 0 && j.length !== j.defaultLength ? j.length : "") : j.edited ? j.length : "";
+    tr.classList.toggle("off", !j.include);
+    tr.querySelector(".j-lm").textContent = num(j.include ? j.length / 1000 : 0);
+  });
+}
+
+function cleanOverride(key) {
+  const o = state.jointOverrides[key];
+  if (o && !Object.keys(o).length) delete state.jointOverrides[key];
+}
+
+function updateJointPickers() {
+  const marks = [...new Set(state.panels.map((p) => String(p.mark || "").trim()).filter(Boolean))].sort(markCompare);
+  for (const id of ["joint-a", "joint-b"]) {
+    const sel = $(id);
+    const prev = sel.value;
+    sel.innerHTML = "";
+    for (const m of marks) {
+      const o = document.createElement("option");
+      o.value = o.textContent = m;
+      sel.append(o);
+    }
+    if (marks.includes(prev)) sel.value = prev;
+  }
+  if (marks.length > 1 && $("joint-a").value === $("joint-b").value) $("joint-b").value = marks[1];
+}
+
+$("btn-add-joint").addEventListener("click", () => {
+  const a = $("joint-a").value;
+  const b = $("joint-b").value;
+  if (!a || !b) return toast("Add panels first.");
+  const len = Number($("joint-len").value);
+  state.extraJoints.push({ id: uid(), a, b, length: len > 0 ? len : null });
+  $("joint-len").value = "";
+  updateCalcs();
+  save();
+});
+$("btn-reset-joints").addEventListener("click", () => {
+  if (!Object.keys(state.jointOverrides).length && !state.extraJoints.length) return toast("Joints are already as worked out from the panels.");
+  if (!confirm("Undo your joint changes (unticked joints, edited lengths and added joints)?")) return;
+  state.jointOverrides = {};
+  state.extraJoints = [];
+  updateCalcs();
+  save();
+});
+
 function updateCalcs() {
   const s = state.settings;
-  const q = quote(state.panels, s);
+  const q = quote(state.panels, s, jointOpts());
+  renderJoints(q.joints);
   const rows = $("panel-body").children;
   q.lines.forEach((l, i) => {
     const tr = rows[i];
@@ -248,10 +388,15 @@ function updateCalcs() {
   $("panel-count-badge").textContent = q.panelCount;
   $("s-panels").textContent = q.panelCount;
   $("s-linear").textContent = `${num(q.totalLinearM, 1)} lm`;
+  $("s-linear-label").textContent = s.chargeTop || s.chargeBottom ? "Linear metres" : `${q.jointCount} joint${q.jointCount === 1 ? "" : "s"}`;
   $("s-area").textContent = `${num(q.totalAreaM2, 1)} m²`;
   $("t-linear-row").hidden = !s.chargeLinear;
   $("t-area-row").hidden = !s.chargeArea;
-  $("t-linear-label").textContent = `Edge patching - ${num(q.totalLinearM, 1)} lm @ ${money.format(s.linearRate || 0)}`;
+  const extraEdges = [s.chargeTop && "tops", s.chargeBottom && "bottoms"].filter(Boolean).join(" & ");
+  $("t-linear-label").textContent =
+    `Joint patching - ${q.jointCount} joint${q.jointCount === 1 ? "" : "s"} (${num(q.jointLm, 1)} lm)` +
+    (extraEdges ? ` + panel ${extraEdges} (${num(q.topBottomLm, 1)} lm)` : "") +
+    ` = ${num(q.totalLinearM, 1)} lm @ ${money.format(s.linearRate || 0)}`;
   $("t-area-label").textContent = `Surface patching - ${num(q.totalAreaM2, 1)} m² @ ${money.format(s.areaRate || 0)}`;
   $("t-linear").textContent = money.format(q.linearCost);
   $("t-area").textContent = money.format(q.areaCost);
@@ -295,6 +440,8 @@ $("btn-clear").addEventListener("click", () => {
 $("btn-new-job").addEventListener("click", () => {
   if (!confirm("Start a new job? Panels and job details are cleared; your rates are kept.")) return;
   state.panels = [];
+  state.jointOverrides = {};
+  state.extraJoints = [];
   state.job = { client: "", name: "", quote: "", date: new Date().toISOString().slice(0, 10) };
   for (const [id, key] of Object.entries(jobFields)) $(id).value = state.job[key];
   renderTable();
@@ -328,6 +475,7 @@ fileInput.addEventListener("change", () => {
 
 async function readPdf(file) {
   const bytes = new Uint8Array(await file.arrayBuffer());
+  const pdfjsLib = await loadPdfjs();
   const pdf = await pdfjsLib.getDocument({ data: bytes.slice() }).promise;
   const pages = [];
   for (let i = 1; i <= pdf.numPages; i++) {
@@ -349,7 +497,9 @@ async function openFiles(fileList) {
   const added = [];
   const failed = [];
   for (const [i, file] of pdfs.entries()) {
-    if (doc.files.some((f) => f.name === file.name && f.size === file.size)) continue;
+    // Uploading a file again re-reads it (replaces the earlier copy).
+    const dup = doc.files.findIndex((f) => f.name === file.name && f.size === file.size);
+    if (dup >= 0) doc.files.splice(dup, 1);
     setStatus(`Reading ${file.name} (${i + 1} of ${pdfs.length})…`, "busy");
     try {
       const f = await readPdf(file);
@@ -358,28 +508,37 @@ async function openFiles(fileList) {
     } catch (err) {
       console.error(err);
       failed.push(file.name);
+      failed.reason = /import|module|fetch|dynamically/i.test(String(err?.message))
+        ? "The PDF reader couldn't load - check your internet connection and refresh the page."
+        : `(${err?.message || err})`;
     }
   }
   $("detect-actions").hidden = !doc.files.length;
   $("ai-notes").hidden = true;
+  doc.current = Math.min(doc.current, Math.max(0, doc.files.length - 1));
   updateFileSelect();
   if (!added.length) {
-    return setStatus(failed.length ? `Couldn't open: ${failed.join(", ")}` : "Those drawings are already loaded.", failed.length ? "error" : "");
+    return setStatus(`Couldn't open ${failed.join(", ")}. ${failed.reason || ""}`, "error");
   }
 
   // Quick read the new files straight away; scanned sheets need the AI read.
   const readable = added.filter((f) => !f.scanned);
   const scanned = added.filter((f) => f.scanned);
   let found = [];
+  let merged = { added: 0, updated: 0 };
   if (readable.length) {
     found = extractPanels(readable.flatMap((f) => f.pages.map((pg) => ({ ...pg, file: f.name })))).panels;
-    mergePanels(found);
+    merged = mergePanels(found);
   }
   const pageCount = added.reduce((n, f) => n + f.pdf.numPages, 0);
   const missing = found.filter((p) => !p.width || !p.height).length;
   setStatus(
     `Loaded ${added.length} drawing${added.length > 1 ? "s" : ""} (${pageCount} page${pageCount > 1 ? "s" : ""}); ${doc.files.length} in this job. ` +
-      (found.length ? `Quick read found ${found.length} panel${found.length > 1 ? "s" : ""}${missing ? `, ${missing} without full sizes` : ""}. ` : "") +
+      (found.length
+        ? `Quick read found ${found.length} panel${found.length > 1 ? "s" : ""}` +
+          (merged.updated ? ` (${merged.added} added, ${merged.updated} already in the table - updated)` : "") +
+          `${missing ? `, ${missing} without full sizes` : ""}. `
+        : "") +
       (scanned.length ? `${scanned.length} look scanned (no text) - use the AI read or measure manually. ` : "") +
       (readable.length && !found.length ? "No panel marks found in the text - try the AI read. " : "") +
       (failed.length ? `Couldn't open: ${failed.join(", ")}.` : ""),
@@ -387,16 +546,32 @@ async function openFiles(fileList) {
   );
 }
 
-/** Add newly read panels, skipping marks already in the table. */
+/**
+ * Add newly read panels. A mark that's already in the table is updated with
+ * the values read from the drawing (qty and openings typed in by hand are kept).
+ */
 function mergePanels(found) {
-  if (!found.length) return;
-  const have = new Set(state.panels.map((p) => String(p.mark).toUpperCase()));
-  const fresh = found.filter((p) => !have.has(String(p.mark).toUpperCase())).map(normalisePanel);
-  const skipped = found.length - fresh.length;
-  state.panels = [...state.panels, ...fresh].sort((a, b) => String(a.mark).localeCompare(String(b.mark), "en", { numeric: true }));
+  if (!found.length) return { added: 0, updated: 0 };
+  let added = 0;
+  let updated = 0;
+  for (const p of found) {
+    const row = normalisePanel(p);
+    const existing = state.panels.find((x) => String(x.mark).toUpperCase() === String(row.mark).toUpperCase());
+    if (!existing) {
+      state.panels.push(row);
+      added++;
+      continue;
+    }
+    for (const k of ["width", "height", "thickness", "area", "source", "page", "file", "confidence"]) {
+      if (row[k] !== "" && row[k] !== null && row[k] !== undefined) existing[k] = row[k];
+    }
+    if (!existing.openings && row.openings) existing.openings = row.openings;
+    updated++;
+  }
+  state.panels.sort((a, b) => String(a.mark).localeCompare(String(b.mark), "en", { numeric: true }));
   renderTable();
   save();
-  if (skipped) toast(`${skipped} panel${skipped > 1 ? "s were" : " was"} already in the table and skipped.`, 4000);
+  return { added, updated };
 }
 
 function runQuickRead() {
@@ -758,18 +933,22 @@ function csvCell(v) {
 }
 $("btn-csv").addEventListener("click", () => {
   const s = state.settings;
-  const q = quote(state.panels, s);
+  const q = quote(state.panels, s, jointOpts());
   const rows = [
     ["Client", state.job.client],
     ["Job", state.job.name],
     ["Quote", state.job.quote],
     ["Date", state.job.date],
     [],
-    ["Mark", "Qty", "Width mm", "Height mm", "Thickness mm", "Drawing m2", "Openings", "Edge lm", "Area m2", "Linear $", "Area $", "Total $"],
+    ["Mark", "Qty", "Width mm", "Height mm", "Thickness mm", "Drawing m2", "Openings", "Linear lm (half of joints + any top/bottom)", "Area m2", "Joint $", "Area $", "Total $"],
     ...q.lines.map((l) => [l.mark, l.qty, l.width, l.height, l.thickness, l.area, l.openings, round(l.linearM), round(l.areaM2), round(l.linearCost), round(l.areaCost), round(l.total)]),
     [],
     ["Panels", q.panelCount],
-    ["Total edge lm", round(q.totalLinearM)],
+    ["Joints", ...q.joints.filter((j) => j.include && j.length > 0).map((j) => `${j.a}-${j.b} ${Math.round(j.length)}mm`)],
+    ["Joint count", q.jointCount],
+    ["Total joint lm", round(q.jointLm)],
+    ...(s.chargeTop || s.chargeBottom ? [[`Panel ${[s.chargeTop && "tops", s.chargeBottom && "bottoms"].filter(Boolean).join(" & ")} lm`, round(q.topBottomLm)]] : []),
+    ["Total linear lm", round(q.totalLinearM)],
     ["Total area m2", round(q.totalAreaM2)],
     ["Linear rate $/lm", s.chargeLinear ? s.linearRate : "not charged"],
     ["Area rate $/m2", s.chargeArea ? s.areaRate : "not charged"],
@@ -796,3 +975,13 @@ window.addEventListener("resize", () => {
 state.panels = state.panels.map((p) => ({ ...blankPanel(), ...p }));
 onSettingsChanged();
 renderTable();
+// Nothing has changed yet - don't write the loaded state straight back.
+clearTimeout(saveTimer);
+saveTimer = null;
+
+// Make unexpected failures visible instead of the page silently doing nothing.
+window.addEventListener("error", (e) => setStatus(`Something went wrong: ${e.message}. Try refreshing the page.`, "error"));
+window.addEventListener("unhandledrejection", (e) => {
+  console.error(e.reason);
+  setStatus(`Something went wrong: ${e.reason?.message || e.reason}. Try refreshing the page.`, "error");
+});
