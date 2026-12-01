@@ -1,8 +1,17 @@
-import * as pdfjsLib from "https://cdn.jsdelivr.net/npm/pdfjs-dist@5.7.284/build/pdf.min.mjs";
 import { DEFAULT_SETTINGS, quote, parseOpenings, formatOpenings, round } from "./calc.js";
 import { extractPanels } from "./parser.js";
 
-pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdn.jsdelivr.net/npm/pdfjs-dist@5.7.284/build/pdf.worker.min.mjs";
+// pdf.js is hosted with the site (legacy build, so older Safari/Edge work too) and
+// loaded on first upload. If it fails, the rest of the calculator keeps working.
+let pdfjsPromise = null;
+function loadPdfjs() {
+  pdfjsPromise ??= import("../vendor/pdfjs/pdf.min.mjs").then((lib) => {
+    lib.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs", import.meta.url).href;
+    return lib;
+  });
+  pdfjsPromise.catch(() => (pdfjsPromise = null));
+  return pdfjsPromise;
+}
 
 const STORE_KEY = "tilt-patch-calc:v1";
 const KEY_STORE = "tilt-patch-calc:anthropic-key";
@@ -328,6 +337,7 @@ fileInput.addEventListener("change", () => {
 
 async function readPdf(file) {
   const bytes = new Uint8Array(await file.arrayBuffer());
+  const pdfjsLib = await loadPdfjs();
   const pdf = await pdfjsLib.getDocument({ data: bytes.slice() }).promise;
   const pages = [];
   for (let i = 1; i <= pdf.numPages; i++) {
@@ -349,7 +359,9 @@ async function openFiles(fileList) {
   const added = [];
   const failed = [];
   for (const [i, file] of pdfs.entries()) {
-    if (doc.files.some((f) => f.name === file.name && f.size === file.size)) continue;
+    // Uploading a file again re-reads it (replaces the earlier copy).
+    const dup = doc.files.findIndex((f) => f.name === file.name && f.size === file.size);
+    if (dup >= 0) doc.files.splice(dup, 1);
     setStatus(`Reading ${file.name} (${i + 1} of ${pdfs.length})…`, "busy");
     try {
       const f = await readPdf(file);
@@ -358,28 +370,37 @@ async function openFiles(fileList) {
     } catch (err) {
       console.error(err);
       failed.push(file.name);
+      failed.reason = /import|module|fetch|dynamically/i.test(String(err?.message))
+        ? "The PDF reader couldn't load - check your internet connection and refresh the page."
+        : `(${err?.message || err})`;
     }
   }
   $("detect-actions").hidden = !doc.files.length;
   $("ai-notes").hidden = true;
+  doc.current = Math.min(doc.current, Math.max(0, doc.files.length - 1));
   updateFileSelect();
   if (!added.length) {
-    return setStatus(failed.length ? `Couldn't open: ${failed.join(", ")}` : "Those drawings are already loaded.", failed.length ? "error" : "");
+    return setStatus(`Couldn't open ${failed.join(", ")}. ${failed.reason || ""}`, "error");
   }
 
   // Quick read the new files straight away; scanned sheets need the AI read.
   const readable = added.filter((f) => !f.scanned);
   const scanned = added.filter((f) => f.scanned);
   let found = [];
+  let merged = { added: 0, updated: 0 };
   if (readable.length) {
     found = extractPanels(readable.flatMap((f) => f.pages.map((pg) => ({ ...pg, file: f.name })))).panels;
-    mergePanels(found);
+    merged = mergePanels(found);
   }
   const pageCount = added.reduce((n, f) => n + f.pdf.numPages, 0);
   const missing = found.filter((p) => !p.width || !p.height).length;
   setStatus(
     `Loaded ${added.length} drawing${added.length > 1 ? "s" : ""} (${pageCount} page${pageCount > 1 ? "s" : ""}); ${doc.files.length} in this job. ` +
-      (found.length ? `Quick read found ${found.length} panel${found.length > 1 ? "s" : ""}${missing ? `, ${missing} without full sizes` : ""}. ` : "") +
+      (found.length
+        ? `Quick read found ${found.length} panel${found.length > 1 ? "s" : ""}` +
+          (merged.updated ? ` (${merged.added} added, ${merged.updated} already in the table - updated)` : "") +
+          `${missing ? `, ${missing} without full sizes` : ""}. `
+        : "") +
       (scanned.length ? `${scanned.length} look scanned (no text) - use the AI read or measure manually. ` : "") +
       (readable.length && !found.length ? "No panel marks found in the text - try the AI read. " : "") +
       (failed.length ? `Couldn't open: ${failed.join(", ")}.` : ""),
@@ -387,16 +408,32 @@ async function openFiles(fileList) {
   );
 }
 
-/** Add newly read panels, skipping marks already in the table. */
+/**
+ * Add newly read panels. A mark that's already in the table is updated with
+ * the values read from the drawing (qty and openings typed in by hand are kept).
+ */
 function mergePanels(found) {
-  if (!found.length) return;
-  const have = new Set(state.panels.map((p) => String(p.mark).toUpperCase()));
-  const fresh = found.filter((p) => !have.has(String(p.mark).toUpperCase())).map(normalisePanel);
-  const skipped = found.length - fresh.length;
-  state.panels = [...state.panels, ...fresh].sort((a, b) => String(a.mark).localeCompare(String(b.mark), "en", { numeric: true }));
+  if (!found.length) return { added: 0, updated: 0 };
+  let added = 0;
+  let updated = 0;
+  for (const p of found) {
+    const row = normalisePanel(p);
+    const existing = state.panels.find((x) => String(x.mark).toUpperCase() === String(row.mark).toUpperCase());
+    if (!existing) {
+      state.panels.push(row);
+      added++;
+      continue;
+    }
+    for (const k of ["width", "height", "thickness", "area", "source", "page", "file", "confidence"]) {
+      if (row[k] !== "" && row[k] !== null && row[k] !== undefined) existing[k] = row[k];
+    }
+    if (!existing.openings && row.openings) existing.openings = row.openings;
+    updated++;
+  }
+  state.panels.sort((a, b) => String(a.mark).localeCompare(String(b.mark), "en", { numeric: true }));
   renderTable();
   save();
-  if (skipped) toast(`${skipped} panel${skipped > 1 ? "s were" : " was"} already in the table and skipped.`, 4000);
+  return { added, updated };
 }
 
 function runQuickRead() {
@@ -796,3 +833,10 @@ window.addEventListener("resize", () => {
 state.panels = state.panels.map((p) => ({ ...blankPanel(), ...p }));
 onSettingsChanged();
 renderTable();
+
+// Make unexpected failures visible instead of the page silently doing nothing.
+window.addEventListener("error", (e) => setStatus(`Something went wrong: ${e.message}. Try refreshing the page.`, "error"));
+window.addEventListener("unhandledrejection", (e) => {
+  console.error(e.reason);
+  setStatus(`Something went wrong: ${e.reason?.message || e.reason}. Try refreshing the page.`, "error");
+});
