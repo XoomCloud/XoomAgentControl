@@ -1,4 +1,4 @@
-import { DEFAULT_SETTINGS, quote, parseOpenings, formatOpenings, round } from "./calc.js";
+import { DEFAULT_SETTINGS, quote, parseOpenings, formatOpenings, round, markCompare } from "./calc.js";
 import { extractPanels } from "./parser.js";
 
 // pdf.js is hosted with the site (legacy build, so older Safari/Edge work too) and
@@ -31,6 +31,9 @@ const state = load() || {
   panels: [],
 };
 state.settings = { ...DEFAULT_SETTINGS, ...state.settings };
+state.jointOverrides ||= {}; // per-joint edits: { "P17|P18": { include, length } }
+state.extraJoints ||= []; // joints added by hand: [{ id, a, b, length }]
+const jointOpts = () => ({ overrides: state.jointOverrides, extra: state.extraJoints });
 
 // Uploaded drawings. A job is often one PDF per panel, so several files can be loaded.
 const doc = { files: [], current: 0, page: 1, zoom: 1, mmPerPt: null };
@@ -45,17 +48,23 @@ function load() {
     return null;
   }
 }
-let saveTimer;
+let saveTimer = null;
+function saveNow() {
+  clearTimeout(saveTimer);
+  saveTimer = null;
+  try {
+    localStorage.setItem(STORE_KEY, JSON.stringify(state));
+  } catch {
+    /* storage unavailable - app still works for this session */
+  }
+}
 function save() {
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    try {
-      localStorage.setItem(STORE_KEY, JSON.stringify(state));
-    } catch {
-      /* storage unavailable - app still works for this session */
-    }
-  }, 250);
+  saveTimer = setTimeout(saveNow, 250);
 }
+// Don't lose the last edit when the tab is closed or reloaded straight after it.
+window.addEventListener("pagehide", () => saveTimer && saveNow());
+document.addEventListener("visibilitychange", () => document.visibilityState === "hidden" && saveTimer && saveNow());
 
 function toast(msg, ms = 2600) {
   const t = $("toast");
@@ -86,10 +95,7 @@ for (const [id, key] of Object.entries(jobFields)) {
 const checkSettings = {
   "charge-linear": "chargeLinear",
   "charge-area": "chargeArea",
-  "edge-top": "edgeTop",
-  "edge-bottom": "edgeBottom",
-  "edge-sides": "edgeSides",
-  "edge-openings": "edgeOpenings",
+  "closed-loop": "closedLoop",
   "deduct-openings": "deductOpenings",
   "use-drawing-area": "useDrawingArea",
   gst: "gst",
@@ -236,9 +242,132 @@ function renderTable() {
   drawOverlay();
 }
 
+// ---------------------------------------------------------------- joints
+let jointSignature = "";
+function renderJoints(joints) {
+  $("joint-count-badge").textContent = joints.filter((j) => j.include && j.length > 0).length;
+  $("joints-empty").hidden = joints.length > 0;
+  $("joints-card").hidden = !state.settings.chargeLinear;
+  const body = $("joint-body");
+  const sig = joints.map((j) => j.key).join(",");
+  if (sig !== jointSignature) {
+    // Structure changed (panels added/removed/renamed): rebuild the rows.
+    jointSignature = sig;
+    body.innerHTML = "";
+    for (const j of joints) {
+      const tr = document.createElement("tr");
+      tr.dataset.key = j.key;
+      const inc = document.createElement("input");
+      inc.type = "checkbox";
+      inc.setAttribute("aria-label", `Charge joint ${j.a} to ${j.b}`);
+      inc.addEventListener("change", () => {
+        if (j.manual) return;
+        const o = (state.jointOverrides[j.key] ||= {});
+        if (inc.checked) delete o.include;
+        else o.include = false;
+        cleanOverride(j.key);
+        updateCalcs();
+        save();
+      });
+      const len = document.createElement("input");
+      len.type = "number";
+      len.min = "0";
+      len.step = "any";
+      len.inputMode = "decimal";
+      len.className = "num";
+      len.setAttribute("aria-label", `Length of joint ${j.a} to ${j.b} in mm`);
+      len.addEventListener("input", () => {
+        const v = len.value === "" ? null : Number(len.value);
+        if (j.manual) {
+          const x = state.extraJoints.find((e) => e.id === j.manualId);
+          if (x) x.length = v > 0 ? v : null;
+        } else {
+          const o = (state.jointOverrides[j.key] ||= {});
+          if (v > 0) o.length = v;
+          else delete o.length;
+          cleanOverride(j.key);
+        }
+        updateCalcs();
+        save();
+      });
+      const name = document.createElement("span");
+      name.textContent = `${j.a} ↔ ${j.b}`;
+      const nameTd = cell(name);
+      if (j.manual) nameTd.insertAdjacentHTML("beforeend", '<span class="tag">added</span>');
+      const del = document.createElement("button");
+      del.type = "button";
+      del.className = "icon-btn";
+      del.textContent = "✕";
+      del.title = "Remove this joint";
+      del.hidden = !j.manual;
+      del.addEventListener("click", () => {
+        state.extraJoints = state.extraJoints.filter((e) => e.id !== j.manualId);
+        updateCalcs();
+        save();
+      });
+      tr.append(cell(inc, "no-print"), nameTd, cell(len, "num"), cell("", "num calc j-lm"), cell(del, "no-print"));
+      body.append(tr);
+    }
+    updateJointPickers();
+  }
+  // Refresh values in place so typing in a length box keeps focus.
+  joints.forEach((j, i) => {
+    const tr = body.children[i];
+    if (!tr) return;
+    const [inc, len] = tr.querySelectorAll("input");
+    inc.checked = j.include;
+    inc.disabled = j.manual;
+    len.placeholder = String(Math.round(j.defaultLength));
+    if (document.activeElement !== len) len.value = j.manual ? (j.length > 0 && j.length !== j.defaultLength ? j.length : "") : j.edited ? j.length : "";
+    tr.classList.toggle("off", !j.include);
+    tr.querySelector(".j-lm").textContent = num(j.include ? j.length / 1000 : 0);
+  });
+}
+
+function cleanOverride(key) {
+  const o = state.jointOverrides[key];
+  if (o && !Object.keys(o).length) delete state.jointOverrides[key];
+}
+
+function updateJointPickers() {
+  const marks = [...new Set(state.panels.map((p) => String(p.mark || "").trim()).filter(Boolean))].sort(markCompare);
+  for (const id of ["joint-a", "joint-b"]) {
+    const sel = $(id);
+    const prev = sel.value;
+    sel.innerHTML = "";
+    for (const m of marks) {
+      const o = document.createElement("option");
+      o.value = o.textContent = m;
+      sel.append(o);
+    }
+    if (marks.includes(prev)) sel.value = prev;
+  }
+  if (marks.length > 1 && $("joint-a").value === $("joint-b").value) $("joint-b").value = marks[1];
+}
+
+$("btn-add-joint").addEventListener("click", () => {
+  const a = $("joint-a").value;
+  const b = $("joint-b").value;
+  if (!a || !b) return toast("Add panels first.");
+  const len = Number($("joint-len").value);
+  state.extraJoints.push({ id: uid(), a, b, length: len > 0 ? len : null });
+  $("joint-len").value = "";
+  updateCalcs();
+  save();
+});
+$("btn-reset-joints").addEventListener("click", () => {
+  if (!Object.keys(state.jointOverrides).length && !state.extraJoints.length) return toast("Joints are already as worked out from the panels.");
+  if (!confirm("Undo your joint changes (unticked joints, edited lengths and added joints)?")) return;
+  state.jointOverrides = {};
+  state.extraJoints = [];
+  updateCalcs();
+  save();
+});
+
 function updateCalcs() {
   const s = state.settings;
-  const q = quote(state.panels, s);
+  const q = quote(state.panels, s, jointOpts());
+  renderJoints(q.joints);
   const rows = $("panel-body").children;
   q.lines.forEach((l, i) => {
     const tr = rows[i];
@@ -256,11 +385,11 @@ function updateCalcs() {
 
   $("panel-count-badge").textContent = q.panelCount;
   $("s-panels").textContent = q.panelCount;
-  $("s-linear").textContent = `${num(q.totalLinearM, 1)} lm`;
+  $("s-linear").textContent = `${q.jointCount} · ${num(q.totalLinearM, 1)} lm`;
   $("s-area").textContent = `${num(q.totalAreaM2, 1)} m²`;
   $("t-linear-row").hidden = !s.chargeLinear;
   $("t-area-row").hidden = !s.chargeArea;
-  $("t-linear-label").textContent = `Edge patching - ${num(q.totalLinearM, 1)} lm @ ${money.format(s.linearRate || 0)}`;
+  $("t-linear-label").textContent = `Joint patching - ${q.jointCount} joint${q.jointCount === 1 ? "" : "s"}, ${num(q.totalLinearM, 1)} lm @ ${money.format(s.linearRate || 0)}`;
   $("t-area-label").textContent = `Surface patching - ${num(q.totalAreaM2, 1)} m² @ ${money.format(s.areaRate || 0)}`;
   $("t-linear").textContent = money.format(q.linearCost);
   $("t-area").textContent = money.format(q.areaCost);
@@ -304,6 +433,8 @@ $("btn-clear").addEventListener("click", () => {
 $("btn-new-job").addEventListener("click", () => {
   if (!confirm("Start a new job? Panels and job details are cleared; your rates are kept.")) return;
   state.panels = [];
+  state.jointOverrides = {};
+  state.extraJoints = [];
   state.job = { client: "", name: "", quote: "", date: new Date().toISOString().slice(0, 10) };
   for (const [id, key] of Object.entries(jobFields)) $(id).value = state.job[key];
   renderTable();
@@ -795,18 +926,20 @@ function csvCell(v) {
 }
 $("btn-csv").addEventListener("click", () => {
   const s = state.settings;
-  const q = quote(state.panels, s);
+  const q = quote(state.panels, s, jointOpts());
   const rows = [
     ["Client", state.job.client],
     ["Job", state.job.name],
     ["Quote", state.job.quote],
     ["Date", state.job.date],
     [],
-    ["Mark", "Qty", "Width mm", "Height mm", "Thickness mm", "Drawing m2", "Openings", "Edge lm", "Area m2", "Linear $", "Area $", "Total $"],
+    ["Mark", "Qty", "Width mm", "Height mm", "Thickness mm", "Drawing m2", "Openings", "Joint lm (half share)", "Area m2", "Joint $", "Area $", "Total $"],
     ...q.lines.map((l) => [l.mark, l.qty, l.width, l.height, l.thickness, l.area, l.openings, round(l.linearM), round(l.areaM2), round(l.linearCost), round(l.areaCost), round(l.total)]),
     [],
     ["Panels", q.panelCount],
-    ["Total edge lm", round(q.totalLinearM)],
+    ["Joints", ...q.joints.filter((j) => j.include && j.length > 0).map((j) => `${j.a}-${j.b} ${Math.round(j.length)}mm`)],
+    ["Joint count", q.jointCount],
+    ["Total joint lm", round(q.totalLinearM)],
     ["Total area m2", round(q.totalAreaM2)],
     ["Linear rate $/lm", s.chargeLinear ? s.linearRate : "not charged"],
     ["Area rate $/m2", s.chargeArea ? s.areaRate : "not charged"],
@@ -833,6 +966,9 @@ window.addEventListener("resize", () => {
 state.panels = state.panels.map((p) => ({ ...blankPanel(), ...p }));
 onSettingsChanged();
 renderTable();
+// Nothing has changed yet - don't write the loaded state straight back.
+clearTimeout(saveTimer);
+saveTimer = null;
 
 // Make unexpected failures visible instead of the page silently doing nothing.
 window.addEventListener("error", (e) => setStatus(`Something went wrong: ${e.message}. Try refreshing the page.`, "error"));

@@ -1,8 +1,8 @@
 # Tilt Panel Patch Calculator
 
 A static web app for quoting **concrete tilt-up panel patching**. Upload the PDF drawings and it
-finds how many panels there are and their sizes, then prices the job by **linear metre of edge**,
-**square metre of surface**, or **both**. You enter both rates.
+finds how many panels there are and their sizes, then prices the job by **linear metre of panel
+joint**, **square metre of surface**, or **both**. You enter both rates.
 
 ## Features
 
@@ -34,13 +34,22 @@ finds how many panels there are and their sizes, then prices the job by **linear
 
 ## How it calculates
 
-For each panel (W × H mm, quantity Q):
+**Linear metres = panel joints.** A joint is the vertical edge where two panels meet; it is
+counted **once**, not once per panel, and tops and bottoms are never charged.
 
-- Edge lm = (top W + bottom W + 2H for the sides + opening perimeters, using the edges you ticked) ÷ 1000 × Q
-- Area m² = the **area stated on the drawing** (Dwg m²) when there is one, otherwise
-  (W × H − openings if deducted) ÷ 1,000,000; then × faces × Q. The drawing's figure already
-  allows for steps, rebates and openings, so non-rectangular panels such as stepped ones are priced on their real area.
-- Cost = edge lm × linear rate (if on) + area m² × area rate (if on)
+- Joints are worked out from the panel marks in order (P17 meets P18, P18 meets P19…), one per
+  neighbouring pair. A panel with qty 3 is three panels side by side.
+- Joint length = the shorter of the two panel heights (the height they share). It can be edited.
+- In the **Panel joints** section you can untick a joint that isn't there (a gap, a column, the
+  end of a wall), add joints by hand, or tick *the last panel meets the first* for panels that go
+  all the way round a building.
+- In the panel table each panel shows half of each joint it's part of, so the rows add up to the total.
+
+**Square metres** = the **area stated on the drawing** (Dwg m²) when there is one, otherwise
+(W × H − openings if deducted) ÷ 1,000,000; then × faces × qty. The drawing's figure already
+allows for steps, rebates and openings, so stepped panels are priced on their real area.
+
+**Cost** = joint lm × linear rate (if on) + m² × area rate (if on), then the minimum charge and GST.
 
 ## Run locally
 

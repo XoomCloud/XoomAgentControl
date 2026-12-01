@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { quote, measurePanel, parseOpenings, formatOpenings } from "../js/calc.js";
+import { quote, measurePanel, parseOpenings, formatOpenings, buildJoints } from "../js/calc.js";
 import { extractPanels, dimsFromText } from "../js/parser.js";
 
 const close = (a, b, eps = 1e-6) => assert.ok(Math.abs(a - b) < eps, `${a} ≈ ${b}`);
@@ -14,35 +14,62 @@ test("parseOpenings handles counts and separators", () => {
   assert.equal(formatOpenings(parseOpenings("2@900x900")), "2@900x900");
 });
 
-test("measurePanel: all edges, one face, openings deducted", () => {
+test("measurePanel: area with openings deducted, and both faces", () => {
   const m = measurePanel({ width: 6000, height: 8000, openings: "1000x2000" }, {});
-  // edges: 6+6+8+8 = 28 m, opening perimeter 6 m
-  close(m.linearM, 34);
-  // area: 48 - 2 = 46 m²
-  close(m.areaM2, 46);
+  close(m.areaM2, 46); // 48 - 2
+  close(measurePanel({ width: 6000, height: 8000, openings: "1000x2000" }, { faces: 2, deductOpenings: false }).areaM2, 96);
 });
 
-test("measurePanel respects edge selection and faces", () => {
-  const s = { edgeTop: false, edgeBottom: false, edgeSides: true, edgeOpenings: false, faces: 2, deductOpenings: false };
-  const m = measurePanel({ width: 6000, height: 8000, openings: "1000x2000" }, s);
-  close(m.linearM, 16);
-  close(m.areaM2, 96);
+test("joints: each join between two panels counted once, length = shorter height", () => {
+  const panels = [
+    { id: "a", mark: "P17", qty: 1, height: 4830 },
+    { id: "c", mark: "P19", qty: 1, height: 4760 },
+    { id: "b", mark: "P18", qty: 1, height: 4760 },
+  ];
+  const j = buildJoints(panels);
+  assert.deepEqual(j.map((x) => `${x.a}|${x.b}`), ["P17|P18", "P18|P19"]); // mark order, not table order
+  assert.deepEqual(j.map((x) => x.length), [4760, 4760]);
+  // 3 panels in a closed loop -> 3 joints
+  assert.equal(buildJoints(panels, { closedLoop: true }).length, 3);
+  // P2 sorts before P10
+  assert.deepEqual(buildJoints([{ id: 1, mark: "P10", qty: 1, height: 1 }, { id: 2, mark: "P2", qty: 1, height: 1 }]).map((x) => x.a), ["P2"]);
 });
 
-test("quote: linear only, area only, both", () => {
-  const panels = [{ mark: "P1", qty: 2, width: 5000, height: 4000, openings: "" }];
-  // per panel: 18 lm, 20 m²; x2 = 36 lm, 40 m²
+test("joints: qty, unticked joints, edited lengths and added joints", () => {
+  const panels = [
+    { id: "a", mark: "P1", qty: 3, height: 5000 },
+    { id: "b", mark: "P2", qty: 1, height: 6000 },
+  ];
+  const j = buildJoints(panels);
+  // P1 x3 then P2 -> P1#1|P1#2, P1#2|P1#3, P1#3|P2
+  assert.equal(j.length, 3);
+  const q = quote(panels, { linearRate: 10, chargeArea: false, gst: false }, {
+    overrides: { "P1 #1|P1 #2": { include: false }, "P1 #3|P2": { length: 5500 } },
+    extra: [{ id: "x", a: "P2", b: "P1", length: 2000 }],
+  });
+  assert.equal(q.jointCount, 3);
+  close(q.totalLinearM, 5 + 5.5 + 2);
+  close(q.linearCost, 125);
+  // per-panel half shares add up to the total
+  close(q.lines.reduce((n, l) => n + l.linearM, 0), q.totalLinearM);
+});
+
+test("quote: joints only, area only, both", () => {
+  const panels = [
+    { id: "a", mark: "P1", qty: 1, width: 5000, height: 4000 },
+    { id: "b", mark: "P2", qty: 1, width: 5000, height: 4000 },
+  ];
+  // 1 joint of 4 m; area 2 x 20 = 40 m²
   const both = quote(panels, { linearRate: 10, areaRate: 5, gst: false });
-  close(both.totalLinearM, 36);
+  close(both.totalLinearM, 4);
   close(both.totalAreaM2, 40);
-  close(both.linearCost, 360);
+  close(both.linearCost, 40);
   close(both.areaCost, 200);
-  close(both.total, 560);
-
-  const linOnly = quote(panels, { chargeArea: false, linearRate: 10, areaRate: 5, gst: false });
-  close(linOnly.total, 360);
-  const areaOnly = quote(panels, { chargeLinear: false, linearRate: 10, areaRate: 5, gst: false });
-  close(areaOnly.total, 200);
+  close(both.total, 240);
+  close(quote(panels, { chargeArea: false, linearRate: 10, areaRate: 5, gst: false }).total, 40);
+  close(quote(panels, { chargeLinear: false, linearRate: 10, areaRate: 5, gst: false }).total, 200);
+  // a single panel has no joints
+  close(quote([panels[0]], { linearRate: 10, chargeArea: false, gst: false }).total, 0);
 });
 
 test("quote: GST and minimum charge", () => {
@@ -128,11 +155,10 @@ test("extractPanels: Tekla shop-drawing title block (one panel per sheet)", () =
   assert.equal(panels[1].area, 5.34);
 });
 
-test("drawing area overrides W x H for m² pricing; edges still from W and H", () => {
+test("drawing area overrides W x H for m² pricing", () => {
   const p17 = { qty: 1, width: 3947, height: 4830, area: 18.84 };
   const m = measurePanel(p17, {});
   close(m.areaM2, 18.84);
-  close(m.linearM, 2 * (3.947 + 4.83));
   assert.equal(m.areaFromDrawing, true);
   close(measurePanel(p17, { faces: 2 }).areaM2, 37.68);
   // switched off -> back to W x H
